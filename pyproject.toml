@@ -1,0 +1,27 @@
+[project]
+name = "cliptrack"
+version = "1.0.0"
+description = "Standalone Windows desktop Instagram clipping campaign manager"
+requires-python = ">=3.12"
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+warn_return_any = true
+warn_unused_configs = true
+disallow_untyped_defs = true
+ignore_missing_imports = true
+files = ["backend/cliptrack/core", "backend/cliptrack/providers", "backend/cliptrack/config.py", "backend/cliptrack/secrets_store.py", "backend/cliptrack/models.py", "backend/cliptrack/schemas.py"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+ignore = ["E501", "B008"]
+
+[tool.pytest.ini_options]
+pythonpath = ["backend"]
+testpaths = ["tests"]
+asyncio_mode = "auto"

@@ -1,0 +1,32 @@
+# Python & virtual environments
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+
+# Frontend dependencies & build output
+frontend/node_modules/
+frontend/dist/
+
+# PyInstaller & Inno Setup build outputs
+build/
+dist/
+*.spec.bak
+
+# Local SQLite databases, backups, and secrets
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+.env
+.env.*
+
+# Logs & OS artifacts
+*.log
+.DS_Store
+Thumbs.db

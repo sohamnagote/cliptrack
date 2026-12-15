@@ -1,0 +1,112 @@
+"""Tests for snapshot view math, count modes, monotonic clamp, payouts, and flags."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+
+from cliptrack.core.analytics import (
+    SnapshotPoint,
+    calculate_payout,
+    check_ownership_match,
+    detect_fraud_spike,
+    detect_ratio_outlier,
+    detect_view_drop_anomaly,
+    gained_views_in_window,
+    views_at,
+)
+from cliptrack.models import CountMode
+
+
+def _dt(day: int, hour: int = 0) -> datetime:
+    return datetime(2026, 12, day, hour, 0, tzinfo=UTC)
+
+
+def test_views_at_and_monotonic_clamp() -> None:
+    snaps = [
+        SnapshotPoint(captured_at=_dt(1, 10), views=1000),
+        SnapshotPoint(captured_at=_dt(2, 10), views=5000),
+        # Instagram count dips to 4700 (-6% drop)
+        SnapshotPoint(captured_at=_dt(3, 10), views=4700),
+        SnapshotPoint(captured_at=_dt(4, 10), views=5200),
+    ]
+    assert views_at(snaps, _dt(1, 9)) == 0
+    assert views_at(snaps, _dt(1, 10)) == 1000
+    assert views_at(snaps, _dt(3, 12), monotonic=True) == 5000
+    assert views_at(snaps, _dt(3, 12), monotonic=False) == 4700
+    assert views_at(snaps, _dt(4, 12), monotonic=True) == 5200
+
+    # Anomaly detection for >2% drop
+    dropped, ratio = detect_view_drop_anomaly(snaps[:2], 4700)
+    assert dropped is True
+    assert round(ratio, 3) == 0.06
+
+    small_drop, _ = detect_view_drop_anomaly(snaps[:2], 4950)
+    assert small_drop is False
+
+
+def test_windowed_gains_posted_vs_since_submission() -> None:
+    # Old reel posted on Dec 1, submitted late on Dec 10 with 50,000 existing views, grows to 62,000 on Dec 12
+    snaps = [
+        SnapshotPoint(captured_at=_dt(10, 12), views=50_000),
+        SnapshotPoint(captured_at=_dt(12, 12), views=62_000),
+    ]
+    start = _dt(5, 0)
+    end = _dt(13, 0)
+    posted_at = _dt(1, 8)
+
+    # POSTED counts all views since posting (baseline 0)
+    assert (
+        gained_views_in_window(
+            snaps, start, end, count_mode=CountMode.POSTED.value, posted_at=posted_at
+        )
+        == 62_000
+    )
+
+    # SINCE_SUBMISSION uses first snapshot (50,000) as baseline when posted before window start
+    assert (
+        gained_views_in_window(
+            snaps, start, end, count_mode=CountMode.SINCE_SUBMISSION.value, posted_at=posted_at
+        )
+        == 12_000
+    )
+
+    # If reel was actually posted AFTER start, even SINCE_SUBMISSION starts at baseline 0
+    assert (
+        gained_views_in_window(
+            snaps, start, end, count_mode=CountMode.SINCE_SUBMISSION.value, posted_at=_dt(10, 8)
+        )
+        == 62_000
+    )
+
+
+def test_monotonic_gain_never_negative() -> None:
+    snaps = [
+        SnapshotPoint(captured_at=_dt(1, 10), views=10_000),
+        SnapshotPoint(captured_at=_dt(2, 10), views=9_200),
+    ]
+    assert gained_views_in_window(snaps, _dt(1, 12), _dt(3, 0)) == 0
+
+
+def test_payout_floor_min_and_cap() -> None:
+    # Below minimum threshold -> 0
+    assert calculate_payout(4999, rate=2.0, min_views_for_payout=5000, max_payout_per_reel=100.0) == 0.0
+    # Floor(5999 / 1000 * 2.0) = floor(11.998) = 11.0
+    assert calculate_payout(5999, rate=2.0, min_views_for_payout=5000, max_payout_per_reel=100.0) == 11.0
+    # Max cap applied
+    assert calculate_payout(200_000, rate=2.0, min_views_for_payout=5000, max_payout_per_reel=100.0) == 100.0
+
+
+def test_ownership_and_fraud_hints() -> None:
+    assert check_ownership_match("@Aarav.Clips", ["aarav.clips", "aarav.alt"]) is True
+    assert check_ownership_match("random.account", ["aarav.clips"]) is False
+
+    spike_snaps = [
+        SnapshotPoint(captured_at=_dt(1, 0), views=1000, likes=50, comments=4),
+        SnapshotPoint(captured_at=_dt(2, 0), views=1500, likes=70, comments=6),
+        SnapshotPoint(captured_at=_dt(3, 0), views=50_000, likes=72, comments=6),
+    ]
+    assert detect_fraud_spike(spike_snaps) is not None
+
+    # Ratio outlier: campaign median ~25 views per like; reel has 50,000 views / 10 likes = 5,000:1
+    assert detect_ratio_outlier(50_000, 10, [20.0, 25.0, 30.0, 22.0]) is not None
+    assert detect_ratio_outlier(5_000, 200, [20.0, 25.0, 30.0, 22.0]) is None

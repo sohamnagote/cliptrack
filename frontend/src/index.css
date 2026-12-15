@@ -1,0 +1,139 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --glass-bg: rgba(255, 255, 255, 0.075);
+  --glass-bg-hover: rgba(255, 255, 255, 0.105);
+  --glass-border: rgba(255, 255, 255, 0.13);
+  --glass-specular: rgba(255, 255, 255, 0.24);
+  --glass-shadow: 0 20px 50px rgba(3, 6, 18, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  --bg-base: #070b14;
+}
+
+html.light {
+  --glass-bg: rgba(255, 255, 255, 0.68);
+  --glass-bg-hover: rgba(255, 255, 255, 0.84);
+  --glass-border: rgba(15, 23, 42, 0.1);
+  --glass-specular: rgba(255, 255, 255, 0.9);
+  --glass-shadow: 0 16px 40px rgba(15, 23, 42, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  --bg-base: #eef3fb;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  background-color: var(--bg-base);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.glass-panel {
+  background: var(--glass-bg);
+  backdrop-filter: blur(28px) saturate(170%);
+  -webkit-backdrop-filter: blur(28px) saturate(170%);
+  border: 1px solid var(--glass-border);
+  border-top-color: var(--glass-specular);
+  border-left-color: var(--glass-specular);
+  box-shadow: var(--glass-shadow);
+  border-radius: 22px;
+  transition: background-color 180ms ease-out, border-color 180ms ease-out, box-shadow 180ms ease-out;
+}
+
+.glass-panel-interactive:hover {
+  background: var(--glass-bg-hover);
+  box-shadow: var(--glass-shadow), 0 0 28px rgba(34, 211, 238, 0.08);
+}
+
+.glass-input {
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 14px;
+  transition: border-color 160ms ease-out, background-color 160ms ease-out;
+}
+
+html.light .glass-input {
+  background: rgba(255, 255, 255, 0.72);
+  border: 1px solid rgba(15, 23, 42, 0.14);
+}
+
+.glass-input:focus {
+  outline: none;
+  border-color: rgba(34, 211, 238, 0.75);
+}
+
+/* Soft animated mesh gradient blobs (transform + opacity only for GPU efficiency) */
+@keyframes meshDriftA {
+  0%, 100% {
+    transform: translate3d(-6%, -4%, 0) scale(1);
+    opacity: 0.55;
+  }
+  50% {
+    transform: translate3d(8%, 6%, 0) scale(1.1);
+    opacity: 0.72;
+  }
+}
+
+@keyframes meshDriftB {
+  0%, 100% {
+    transform: translate3d(6%, 4%, 0) scale(1.05);
+    opacity: 0.45;
+  }
+  50% {
+    transform: translate3d(-8%, -6%, 0) scale(0.95);
+    opacity: 0.62;
+  }
+}
+
+@keyframes meshDriftC {
+  0%, 100% {
+    transform: translate3d(0%, 8%, 0) scale(1);
+    opacity: 0.35;
+  }
+  50% {
+    transform: translate3d(-6%, -6%, 0) scale(1.08);
+    opacity: 0.5;
+  }
+}
+
+.mesh-blob-a {
+  animation: meshDriftA 22s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+.mesh-blob-b {
+  animation: meshDriftB 26s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+.mesh-blob-c {
+  animation: meshDriftC 30s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mesh-blob-a,
+  .mesh-blob-b,
+  .mesh-blob-c {
+    animation: none;
+  }
+}
+
+/* Custom sleek scrollbar */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.25);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.42);
+}

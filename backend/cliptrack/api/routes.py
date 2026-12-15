@@ -1,0 +1,1633 @@
+"""REST API routes for ClipTrack."""
+
+from __future__ import annotations
+
+import asyncio
+import csv
+import io
+import shutil
+import webbrowser
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi.responses import HTMLResponse, StreamingResponse
+from sqlalchemy import select
+from sqlalchemy.orm import joinedload
+
+from cliptrack.api.deps import AppRuntime, get_runtime, require_launch_token
+from cliptrack.core.analytics import (
+    ReelCalcInput,
+    ReelMetrics,
+    SnapshotPoint,
+    compute_daily_series,
+    compute_reel_metrics,
+    generate_plain_insights,
+)
+from cliptrack.core.queue import estimate_full_cycle_minutes
+from cliptrack.core.time_parser import TimeWindow, parse_time_range
+from cliptrack.core.urls import normalize_instagram_url
+from cliptrack.models import (
+    Campaign,
+    Clipper,
+    ClipperAccount,
+    FetchState,
+    Flag,
+    FlagType,
+    Reel,
+    ReelStatus,
+    Snapshot,
+)
+from cliptrack.providers.base import ProviderError
+from cliptrack.providers.manual_provider import ManualProvider
+from cliptrack.schemas import (
+    BulkClipperDeleteRequest,
+    BulkManualRequest,
+    BulkReassignRequest,
+    BulkReelIdsRequest,
+    CampaignCreate,
+    CampaignUpdate,
+    ClipperCreate,
+    ClipperUpdate,
+    CrossCheckRequest,
+    ManualSnapshotRequest,
+    MetaCredentialsRequest,
+    ProviderTestRequest,
+    ReelsSubmitRequest,
+    SettingsUpdateRequest,
+    TimeParseRequest,
+)
+from cliptrack.secrets_store import KEY_META_APP_ID, KEY_META_APP_SECRET
+from cliptrack.services.backup import (
+    create_sqlite_backup,
+    list_backups,
+    validate_and_restore_sqlite,
+)
+from cliptrack.services.demo_seed import load_demo_data
+from cliptrack.services.startup import is_start_with_windows_enabled, set_start_with_windows
+from cliptrack.services.tracking import (
+    ingest_fetch_result,
+    load_settings,
+    rate_config_from_settings,
+    save_settings,
+    submit_reels_batch,
+)
+
+api_router = APIRouter(prefix="/api", dependencies=[Depends(require_launch_token)])
+public_router = APIRouter()
+
+
+def _ensure_utc(dt: datetime | None) -> datetime | None:
+    if dt is None:
+        return None
+    return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+
+
+def _to_calc_inputs(reels: list[Reel]) -> list[ReelCalcInput]:
+    out: list[ReelCalcInput] = []
+    for r in reels:
+        if r.deleted_at is not None:
+            continue
+        rate = (
+            r.clipper.custom_cpm_rate
+            if r.clipper is not None and r.clipper.custom_cpm_rate is not None
+            else r.campaign.cpm_rate
+        )
+        has_mismatch = any(
+            f.type == FlagType.OWNER_MISMATCH.value and not f.resolved for f in r.flags
+        )
+        snaps = tuple(
+            SnapshotPoint(
+                captured_at=_ensure_utc(s.captured_at) or datetime.now(UTC),
+                views=s.views,
+                likes=s.likes,
+                comments=s.comments,
+                source_provider=s.source_provider,
+                confidence=s.confidence,
+            )
+            for s in r.snapshots
+        )
+        out.append(
+            ReelCalcInput(
+                reel_id=r.id,
+                shortcode=r.shortcode,
+                clipper_id=r.clipper_id,
+                clipper_name=r.clipper.display_name if r.clipper is not None else "Unassigned",
+                campaign_id=r.campaign_id,
+                campaign_name=r.campaign.name,
+                cpm_rate=rate,
+                min_views_for_payout=r.campaign.min_views_for_payout,
+                max_payout_per_reel=r.campaign.max_payout_per_reel,
+                count_mode=r.campaign.count_mode,
+                posted_at=_ensure_utc(r.posted_at),
+                submitted_at=_ensure_utc(r.submitted_at) or datetime.now(UTC),
+                status=r.status,
+                owner_username=r.owner_username,
+                owner_approved=r.owner_approved,
+                has_unresolved_owner_mismatch=has_mismatch,
+                snapshots=snaps,
+            )
+        )
+    return out
+
+
+def _resolve_window(
+    sess: Any,
+    range_expr: str,
+    tz_name: str,
+    campaign_id: int | None = None,
+) -> TimeWindow:
+    camp_start: datetime | None = None
+    camp_end: datetime | None = None
+    if campaign_id is not None:
+        camp = sess.get(Campaign, campaign_id)
+        if camp:
+            camp_start = _ensure_utc(camp.start_date)
+            camp_end = _ensure_utc(camp.end_date)
+    else:
+        camps = sess.scalars(select(Campaign)).all()
+        if camps:
+            camp_start = min(_ensure_utc(c.start_date) or datetime.now(UTC) for c in camps)
+    try:
+        return parse_time_range(
+            range_expr,
+            tz_name=tz_name,
+            campaign_start=camp_start,
+            campaign_end=camp_end,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+def _build_dashboard_payload(
+    sess: Any,
+    *,
+    range_expr: str,
+    campaign_id: int | None,
+    clipper_id: int | None,
+    verified_only: bool,
+    runtime: AppRuntime,
+) -> dict[str, Any]:
+    settings = load_settings(sess)
+    tz_name = str(settings.get("timezone", "Asia/Calcutta"))
+    currency = str(settings.get("currency", "USD"))
+    window = _resolve_window(sess, range_expr, tz_name, campaign_id=campaign_id)
+
+    stmt = (
+        select(Reel)
+        .options(
+            joinedload(Reel.campaign),
+            joinedload(Reel.clipper),
+            joinedload(Reel.snapshots),
+            joinedload(Reel.flags),
+        )
+        .where(Reel.deleted_at.is_(None))
+    )
+    if campaign_id is not None:
+        stmt = stmt.where(Reel.campaign_id == campaign_id)
+        camp = sess.get(Campaign, campaign_id)
+        if camp:
+            currency = camp.currency
+    if clipper_id is not None:
+        stmt = stmt.where(Reel.clipper_id == clipper_id)
+
+    reels = list(sess.scalars(stmt).unique().all())
+    calc_inputs = _to_calc_inputs(reels)
+    metrics_map: dict[int, ReelMetrics] = {
+        rc.reel_id: compute_reel_metrics(rc, window, verified_only=verified_only)
+        for rc in calc_inputs
+    }
+
+    total_current_views = sum(m.current_views for m in metrics_map.values())
+    total_gained = sum(m.gained_views for m in metrics_map.values())
+    active_reels = sum(
+        1
+        for r in reels
+        if r.status in (ReelStatus.QUEUED.value, ReelStatus.ACTIVE.value, ReelStatus.FLAGGED.value, ReelStatus.NEEDS_OWNER.value)
+    )
+    total_payout = sum(m.payout for m in metrics_map.values())
+    avg_views = round(total_gained / len(reels), 1) if reels else 0.0
+
+    verified_views = sum(m.verified_views for m in metrics_map.values())
+    scraped_views = sum(m.scraped_views for m in metrics_map.values())
+    manual_views = sum(m.manual_views for m in metrics_map.values())
+    trust_total = max(1, verified_views + scraped_views + manual_views)
+
+    by_clipper: dict[int, dict[str, Any]] = {}
+    for rc in calc_inputs:
+        if rc.clipper_id is None:
+            continue
+        m = metrics_map[rc.reel_id]
+        entry = by_clipper.setdefault(
+            rc.clipper_id,
+            {
+                "clipper_id": rc.clipper_id,
+                "display_name": rc.clipper_name,
+                "gained_views": 0,
+                "current_views": 0,
+                "payout": 0.0,
+                "reel_count": 0,
+            },
+        )
+        entry["gained_views"] += m.gained_views
+        entry["current_views"] += m.current_views
+        entry["payout"] += m.payout
+        entry["reel_count"] += 1
+
+    leaderboard = sorted(by_clipper.values(), key=lambda x: x["gained_views"], reverse=True)
+    daily_series = compute_daily_series(calc_inputs, window, verified_only=verified_only)
+    insights = generate_plain_insights(calc_inputs, metrics_map)
+
+    needs_manual_count = (
+        sess.query(Reel)
+        .filter(Reel.deleted_at.is_(None), Reel.needs_manual_check.is_(True))
+        .count()
+    )
+
+    return {
+        "window": {
+            "label": window.label,
+            "start_utc": window.start_utc.isoformat(),
+            "end_utc": window.end_utc.isoformat(),
+            "start_local": window.start_local.isoformat(),
+            "end_local": window.end_local.isoformat(),
+            "timezone": window.timezone_name,
+        },
+        "currency": currency,
+        "kpis": {
+            "total_views_in_range": total_gained,
+            "total_current_views": total_current_views,
+            "views_gained": total_gained,
+            "active_reels": active_reels,
+            "total_reels": len(reels),
+            "payout_owed": round(total_payout, 2),
+            "avg_views_per_reel": avg_views,
+        },
+        "daily_series": daily_series,
+        "leaderboard": leaderboard,
+        "insights": insights,
+        "needs_manual_count": needs_manual_count,
+        "data_trust": {
+            "verified_views": verified_views,
+            "scraped_views": scraped_views,
+            "manual_views": manual_views,
+            "verified_pct": round(verified_views / trust_total * 100, 1) if reels else 0.0,
+            "scraped_pct": round(scraped_views / trust_total * 100, 1) if reels else 0.0,
+            "manual_pct": round(manual_views / trust_total * 100, 1) if reels else 0.0,
+        },
+        "provider_health": runtime.providers.health_snapshot(),
+    }
+
+
+@api_router.get("/health")
+async def get_health(runtime: AppRuntime = Depends(get_runtime)) -> dict[str, Any]:
+    with runtime.db.session() as sess:
+        needs_manual = (
+            sess.query(Reel)
+            .filter(Reel.deleted_at.is_(None), Reel.needs_manual_check.is_(True))
+            .count()
+        )
+        active_reels = (
+            sess.query(Reel)
+            .filter(
+                Reel.deleted_at.is_(None),
+                Reel.status.in_(["queued", "active", "flagged", "needs_owner"]),
+            )
+            .count()
+        )
+    next_run = runtime.scheduler.next_run_at()
+    return {
+        "ok": True,
+        "sync": {
+            "is_running": runtime.scheduler.is_running_sync,
+            "paused": runtime.scheduler.paused,
+            "last_run_at": runtime.scheduler.last_run_at.isoformat() if runtime.scheduler.last_run_at else None,
+            "next_run_at": next_run.isoformat() if next_run else None,
+            "last_error": runtime.scheduler.last_error,
+        },
+        "needs_manual_count": needs_manual,
+        "active_reels": active_reels,
+        "provider_health": runtime.providers.health_snapshot(),
+        "session_status": runtime.providers.session.get_session_status(),
+        "ytdlp_status": runtime.providers.ytdlp.update_status,
+        "data_dir": str(runtime.config.data_dir),
+    }
+
+
+@api_router.post("/time-parse")
+async def parse_time_endpoint(
+    body: TimeParseRequest,
+    runtime: AppRuntime = Depends(get_runtime),
+) -> dict[str, Any]:
+    with runtime.db.session() as sess:
+        settings = load_settings(sess)
+        tz_name = str(settings.get("timezone", "Asia/Calcutta"))
+        camp_start: datetime | None = None
+        camp_end: datetime | None = None
+        if body.campaign_id is not None:
+            camp = sess.get(Campaign, body.campaign_id)
+            if camp:
+                camp_start = _ensure_utc(camp.start_date)
+                camp_end = _ensure_utc(camp.end_date)
+    try:
+        win = parse_time_range(
+            body.expr,
+            tz_name=tz_name,
+            campaign_start=camp_start,
+            campaign_end=camp_end,
+        )
+        return {
+            "valid": True,
+            "label": win.label,
+            "start_utc": win.start_utc.isoformat(),
+            "end_utc": win.end_utc.isoformat(),
+            "start_local": win.start_local.isoformat(),
+            "end_local": win.end_local.isoformat(),
+            "timezone": win.timezone_name,
+            "error": None,
+        }
+    except ValueError as exc:
+        return {"valid": False, "error": str(exc)}
+
+
+@api_router.get("/dashboard")
+async def get_dashboard(
+    range_expr: str = Query(default="7D"),
+    campaign_id: int | None = Query(default=None),
+    clipper_id: int | None = Query(default=None),
+    verified_only: bool = Query(default=False),
+    runtime: AppRuntime = Depends(get_runtime),
+) -> dict[str, Any]:
+    with runtime.db.session() as sess:
+        return _build_dashboard_payload(
+            sess,
+            range_expr=range_expr,
+            campaign_id=campaign_id,
+            clipper_id=clipper_id,
+            verified_only=verified_only,
+            runtime=runtime,
+        )
+
+
+@api_router.get("/reels")
+async def list_reels(
+    range_expr: str = Query(default="7D"),
+    campaign_id: int | None = Query(default=None),
+    clipper_id: int | None = Query(default=None),
+    status_filter: str | None = Query(default=None, alias="status"),
+    needs_manual_only: bool = Query(default=False),
+    verified_only: bool = Query(default=False),
+    runtime: AppRuntime = Depends(get_runtime),
+) -> dict[str, Any]:
+    with runtime.db.session() as sess:
+        settings = load_settings(sess)
+        tz_name = str(settings.get("timezone", "Asia/Calcutta"))
+        window = _resolve_window(sess, range_expr, tz_name, campaign_id=campaign_id)
+
+        stmt = (
+            select(Reel)
+            .options(
+                joinedload(Reel.campaign),
+                joinedload(Reel.clipper),
+                joinedload(Reel.snapshots),
+                joinedload(Reel.flags),
+            )
+            .where(Reel.deleted_at.is_(None))
+        )
+        if campaign_id is not None:
+            stmt = stmt.where(Reel.campaign_id == campaign_id)
+        if clipper_id is not None:
+            stmt = stmt.where(Reel.clipper_id == clipper_id)
+        if status_filter:
+            stmt = stmt.where(Reel.status == status_filter)
+        if needs_manual_only:
+            stmt = stmt.where(Reel.needs_manual_check.is_(True))
+
+        reels = list(sess.scalars(stmt.order_by(Reel.submitted_at.desc())).unique().all())
+        calc_inputs = _to_calc_inputs(reels)
+        items: list[dict[str, Any]] = []
+        for reel, rc in zip(reels, calc_inputs, strict=True):
+            m = compute_reel_metrics(rc, window, verified_only=verified_only)
+            latest = reel.snapshots[-1] if reel.snapshots else None
+            sparkline = [s.views for s in reel.snapshots[-10:]]
+            items.append(
+                {
+                    "id": reel.id,
+                    "shortcode": reel.shortcode,
+                    "url": reel.url,
+                    "campaign_id": reel.campaign_id,
+                    "campaign_name": reel.campaign.name,
+                    "currency": reel.campaign.currency,
+                    "clipper_id": reel.clipper_id,
+                    "clipper_name": reel.clipper.display_name if reel.clipper is not None else "Unassigned",
+                    "owner_id": reel.owner_id,
+                    "owner_username": reel.owner_username,
+                    "caption": reel.caption,
+                    "thumbnail_url": reel.thumbnail_url,
+                    "posted_at": _ensure_utc(reel.posted_at).isoformat() if reel.posted_at else None,
+                    "submitted_at": _ensure_utc(reel.submitted_at).isoformat() if reel.submitted_at else None,
+                    "status": reel.status,
+                    "fetch_state": reel.fetch_state,
+                    "needs_manual_check": reel.needs_manual_check,
+                    "owner_approved": reel.owner_approved,
+                    "last_checked_at": _ensure_utc(reel.last_checked_at).isoformat() if reel.last_checked_at else None,
+                    "last_error": reel.last_error,
+                    "last_error_code": reel.last_error_code,
+                    "current_views": m.current_views,
+                    "gained_views": m.gained_views,
+                    "velocity_24h": m.velocity_24h,
+                    "payout": m.payout,
+                    "payout_excluded_reason": m.payout_excluded_reason,
+                    "source_provider": latest.source_provider if latest else None,
+                    "confidence": latest.confidence if latest else None,
+                    "sparkline": sparkline,
+                    "flags": [
+                        {
+                            "id": f.id,
+                            "type": f.type,
+                            "message": f.message,
+                            "resolved": f.resolved,
+                            "created_at": _ensure_utc(f.created_at).isoformat() if f.created_at else None,
+                        }
+                        for f in reel.flags
+                    ],
+                }
+            )
+        return {"window": {"label": window.label}, "items": items}
+
+
+@api_router.get("/reels/{reel_id}")
+async def get_reel_detail(
+    reel_id: int,
+    range_expr: str = Query(default="7D"),
+    runtime: AppRuntime = Depends(get_runtime),
+) -> dict[str, Any]:
+    with runtime.db.session() as sess:
+        settings = load_settings(sess)
+        tz_name = str(settings.get("timezone", "Asia/Calcutta"))
+        reel = sess.scalar(
+            select(Reel)
+            .options(
+                joinedload(Reel.campaign),
+                joinedload(Reel.clipper),
+                joinedload(Reel.snapshots).joinedload(Snapshot.metrics),
+                joinedload(Reel.flags),
+            )
+            .where(Reel.id == reel_id)
+        )
+        if reel is None:
+            raise HTTPException(status_code=404, detail="Reel not found")
+
+        window = _resolve_window(sess, range_expr, tz_name, campaign_id=reel.campaign_id)
+        rc = _to_calc_inputs([reel])[0]
+        m = compute_reel_metrics(rc, window)
+
+        anchor = _ensure_utc(reel.posted_at) or _ensure_utc(reel.submitted_at) or datetime.now(UTC)
+        early_cutoff = anchor + timedelta(hours=48)
+
+        snapshots_payload = []
+        early_velocity = []
+        for s in reel.snapshots:
+            cap = _ensure_utc(s.captured_at) or datetime.now(UTC)
+            extra = {mt.metric: mt.value for mt in s.metrics}
+            item = {
+                "id": s.id,
+                "captured_at": cap.isoformat(),
+                "views": s.views,
+                "likes": s.likes,
+                "comments": s.comments,
+                "source_provider": s.source_provider,
+                "confidence": s.confidence,
+                "extra_metrics": extra,
+            }
+            snapshots_payload.append(item)
+            if cap <= early_cutoff:
+                hours_since = round((cap - anchor).total_seconds() / 3600.0, 1)
+                early_velocity.append({"hour": hours_since, "views": s.views})
+
+        return {
+            "id": reel.id,
+            "shortcode": reel.shortcode,
+            "url": reel.url,
+            "campaign_id": reel.campaign_id,
+            "campaign_name": reel.campaign.name,
+            "currency": reel.campaign.currency,
+            "clipper_id": reel.clipper_id,
+            "clipper_name": reel.clipper.display_name if reel.clipper is not None else "Unassigned",
+            "owner_id": reel.owner_id,
+            "owner_username": reel.owner_username,
+            "caption": reel.caption,
+            "thumbnail_url": reel.thumbnail_url,
+            "duration_sec": reel.duration_sec,
+            "posted_at": _ensure_utc(reel.posted_at).isoformat() if reel.posted_at else None,
+            "submitted_at": _ensure_utc(reel.submitted_at).isoformat() if reel.submitted_at else None,
+            "status": reel.status,
+            "needs_manual_check": reel.needs_manual_check,
+            "owner_approved": reel.owner_approved,
+            "last_error": reel.last_error,
+            "last_error_code": reel.last_error_code,
+            "metrics": {
+                "current_views": m.current_views,
+                "gained_views": m.gained_views,
+                "velocity_24h": m.velocity_24h,
+                "payout": m.payout,
+                "payout_excluded_reason": m.payout_excluded_reason,
+                "engagement_rate": round(m.engagement_rate * 100, 2) if m.engagement_rate is not None else None,
+                "projected_7d_views": m.projected_7d_views,
+                "projected_is_estimate": True,
+                "stalled_48h": m.stalled_48h,
+            },
+            "snapshots": snapshots_payload,
+            "early_velocity": early_velocity,
+            "flags": [
+                {
+                    "id": f.id,
+                    "type": f.type,
+                    "message": f.message,
+                    "resolved": f.resolved,
+                    "created_at": _ensure_utc(f.created_at).isoformat() if f.created_at else None,
+                }
+                for f in reel.flags
+            ],
+        }
+
+
+@api_router.post("/reels/submit")
+async def submit_reels(
+    body: ReelsSubmitRequest,
+    runtime: AppRuntime = Depends(get_runtime),
+) -> dict[str, Any]:
+    with runtime.db.session() as sess:
+        settings = load_settings(sess)
+        tracking_days = int(settings.get("tracking_days", 30))
+        try:
+            res = submit_reels_batch(
+                sess,
+                links_text=body.links_text,
+                campaign_id=body.campaign_id,
+                clipper_id=body.clipper_id,
+                tracking_days=tracking_days,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    queue_ids: list[int] = list(res["created_ids"]) + list(res["restored_ids"])
+    if body.fetch_immediately and queue_ids:
+        runtime.scheduler.enqueue_priority(queue_ids)
+
+    return res
+
+
+@api_router.post("/reels/bulk-delete")
+async def bulk_delete_reels(
+    body: BulkReelIdsRequest,
+    runtime: AppRuntime = Depends(get_runtime),
+) -> dict[str, Any]:
+    now = datetime.now(UTC)
+    with runtime.db.session() as sess:
+        reels = list(
+            sess.scalars(
+                select(Reel)
+                .options(joinedload(Reel.snapshots))
+                .where(Reel.id.in_(body.reel_ids), Reel.deleted_at.is_(None))
+            )
+            .unique()
+            .all()
+        )
+        total_views = 0
+        clipper_ids: set[int | None] = set()
+        deleted_ids: list[int] = []
+        for r in reels:
+            r.deleted_at = now
+            deleted_ids.append(r.id)
+            clipper_ids.add(r.clipper_id)
+            if r.snapshots:
+                total_views += max(s.views for s in r.snapshots)
+    return {
+        "deleted_count": len(deleted_ids),
+        "reel_ids": deleted_ids,
+        "total_views": total_views,
+        "clippers_affected": len(clipper_ids),
+    }
+
+
+@api_router.post("/reels/bulk-restore")
+async def bulk_restore_reels(
+    body: BulkReelIdsRequest,
+    runtime: AppRuntime = Depends(get_runtime),
+) -> dict[str, Any]:
+    with runtime.db.session() as sess:
+        reels = list(
+            sess.scalars(
+                select(Reel).where(Reel.id.in_(body.reel_ids), Reel.deleted_at.is_not(None))
+            ).all()
+        )
+        restored_ids: list[int] = []
+        for r in reels:
+            r.deleted_at = None
+            restored_ids.append(r.id)
+    return {"restored_count": len(restored_ids), "reel_ids": restored_ids}
+
+
+@api_router.post("/reels/bulk-refresh")
+async def bulk_refresh_reels(
+    body: BulkReelIdsRequest,
+    runtime: AppRuntime = Depends(get_runtime),
+) -> dict[str, Any]:
+    with runtime.db.session() as sess:
+        reels = list(
+            sess.scalars(
+                select(Reel).where(Reel.id.in_(body.reel_ids), Reel.deleted_at.is_(None))
+            ).all()
+        )
+        ids: list[int] = []
+        for r in reels:
+            r.fetch_state = FetchState.QUEUED.value
+            ids.append(r.id)
+    if ids:
+        runtime.scheduler.enqueue_priority(ids)
+    return {"queued_count": len(ids), "reel_ids": ids}
+
+
+@api_router.post("/reels/bulk-reassign")
+async def bulk_reassign_reels(
+    body: BulkReassignRequest,
+    runtime: AppRuntime = Depends(get_runtime),
+) -> dict[str, Any]:
+    with runtime.db.session() as sess:
+        if body.clipper_id is not None and sess.get(Clipper, body.clipper_id) is None:
+            raise HTTPException(status_code=404, detail="Target clipper not found")
+        reels = list(
+            sess.scalars(
+                select(Reel).where(Reel.id.in_(body.reel_ids), Reel.deleted_at.is_(None))
+            ).all()
+        )
+        for r in reels:
+            r.clipper_id = body.clipper_id
+            if body.clipper_id is None:
+                r.status = ReelStatus.NEEDS_OWNER.value
+            elif r.status == ReelStatus.NEEDS_OWNER.value:
+                r.status = ReelStatus.ACTIVE.value
+    return {"updated_count": len(reels)}
+
+
+@api_router.get("/trash")
+async def list_trash_reels(runtime: AppRuntime = Depends(get_runtime)) -> list[dict[str, Any]]:
+    with runtime.db.session() as sess:
+        reels = list(
+            sess.scalars(
+                select(Reel)
+                .options(
+                    joinedload(Reel.campaign),
+                    joinedload(Reel.clipper),
+                    joinedload(Reel.snapshots),
+                )
+                .where(Reel.deleted_at.is_not(None))
+                .order_by(Reel.deleted_at.desc())
+            )
+            .unique()
+            .all()
+        )
+        return [
+            {
+                "id": r.id,
+                "shortcode": r.shortcode,
+                "url": r.url,
+                "campaign_name": r.campaign.name,
+                "clipper_name": r.clipper.display_name if r.clipper is not None else "Unassigned",
+                "owner_username": r.owner_username,
+                "current_views": max((s.views for s in r.snapshots), default=0),
+                "snapshot_count": len(r.snapshots),
+                "deleted_at": _ensure_utc(r.deleted_at).isoformat() if r.deleted_at else None,
+            }
+            for r in reels
+        ]
+
+
+@api_router.post("/trash/purge")
+async def purge_trash_reels(
+    body: BulkReelIdsRequest,
+    runtime: AppRuntime = Depends(get_runtime),
+) -> dict[str, int]:
+    with runtime.db.session() as sess:
+        reels = list(
+            sess.scalars(
+                select(Reel).where(Reel.id.in_(body.reel_ids), Reel.deleted_at.is_not(None))
+            ).all()
+        )
+        for r in reels:
+            sess.delete(r)
+    return {"purged_count": len(reels)}
+
+
+@api_router.post("/reels/{reel_id}/refresh")
+async def refresh_reel(
+    reel_id: int,
+    runtime: AppRuntime = Depends(get_runtime),
+) -> dict[str, Any]:
+    return await runtime.scheduler.refresh_single_reel(reel_id)
+
+
+@api_router.post("/reels/{reel_id}/manual")
+async def add_manual_snapshot(
+    reel_id: int,
+    body: ManualSnapshotRequest,
+    runtime: AppRuntime = Depends(get_runtime),
+) -> dict[str, Any]:
+    with runtime.db.session() as sess:
+        reel = sess.get(Reel, reel_id)
+        if reel is None:
+            raise HTTPException(status_code=404, detail="Reel not found")
+        settings = load_settings(sess)
+        res = ManualProvider.build_snapshot_result(
+            reel.shortcode,
+            body.views,
+            likes=body.likes,
+            comments=body.comments,
+            captured_at=body.captured_at,
+        )
+        snap = ingest_fetch_result(
+            sess,
+            reel_id,
+            res,
+            tracking_days=int(settings.get("tracking_days", 30)),
+        )
+        return {"ok": True, "snapshot_id": snap.id, "views": snap.views}
+
+
+@api_router.post("/reels/manual-bulk")
+async def import_manual_bulk(
+    body: BulkManualRequest,
+    runtime: AppRuntime = Depends(get_runtime),
+) -> dict[str, Any]:
+    rows, errors = ManualProvider.parse_bulk_input(body.raw_text)
+    imported = 0
+    created_reels = 0
+    with runtime.db.session() as sess:
+        settings = load_settings(sess)
+        tracking_days = int(settings.get("tracking_days", 30))
+        for row in rows:
+            reel = sess.scalar(select(Reel).where(Reel.shortcode == row.shortcode))
+            if reel is None:
+                if body.campaign_id is None or body.clipper_id is None:
+                    errors.append(
+                        f"{row.shortcode}: reel not in database (select a Campaign & Clipper to auto-create)."
+                    )
+                    continue
+                now = datetime.now(UTC)
+                reel = Reel(
+                    shortcode=row.shortcode,
+                    url=row.canonical_url,
+                    campaign_id=body.campaign_id,
+                    clipper_id=body.clipper_id,
+                    submitted_at=now,
+                    status=ReelStatus.ACTIVE.value,
+                    tracking_ends_at=now + timedelta(days=tracking_days),
+                )
+                sess.add(reel)
+                sess.flush()
+                created_reels += 1
+
+            snap_res = ManualProvider.build_snapshot_result(
+                row.shortcode,
+                row.views,
+                likes=row.likes,
+                comments=row.comments,
+                captured_at=row.captured_at,
+            )
+            ingest_fetch_result(sess, reel.id, snap_res, tracking_days=tracking_days)
+            imported += 1
+
+    return {"imported": imported, "created_reels": created_reels, "errors": errors}
+
+
+@api_router.post("/reels/{reel_id}/cross-check")
+async def cross_check_reel(
+    reel_id: int,
+    body: CrossCheckRequest,
+    runtime: AppRuntime = Depends(get_runtime),
+) -> dict[str, Any]:
+    with runtime.db.session() as sess:
+        reel = sess.get(Reel, reel_id)
+        if reel is None:
+            raise HTTPException(status_code=404, detail="Reel not found")
+        url = reel.url
+        clipper_id = reel.clipper_id
+
+    try:
+        cc = await runtime.providers.cross_check(
+            url, body.provider_a, body.provider_b, graph_clipper_id=clipper_id
+        )
+    except ProviderError as exc:
+        raise HTTPException(status_code=400, detail=f"{exc.code.value}: {exc.message}") from exc
+
+    if cc.flagged:
+        with runtime.db.session() as sess:
+            sess.add(
+                Flag(
+                    reel_id=reel_id,
+                    type=FlagType.CROSS_CHECK_DIVERGENCE.value,
+                    message=(
+                        f"Cross-check divergence of {cc.diff_percent:.1f}% between "
+                        f"{cc.provider_a} ({cc.result_a.views:,}) and {cc.provider_b} ({cc.result_b.views:,})."
+                    ),
+                    resolved=False,
+                )
+            )
+
+    return {
+        "shortcode": cc.shortcode,
+        "provider_a": cc.provider_a,
+        "provider_b": cc.provider_b,
+        "views_a": cc.result_a.views,
+        "views_b": cc.result_b.views,
+        "likes_a": cc.result_a.likes,
+        "likes_b": cc.result_b.likes,
+        "diff_percent": cc.diff_percent,
+        "flagged": cc.flagged,
+    }
+
+
+@api_router.post("/reels/{reel_id}/approve-owner")
+async def approve_reel_owner(
+    reel_id: int,
+    runtime: AppRuntime = Depends(get_runtime),
+) -> dict[str, bool]:
+    with runtime.db.session() as sess:
+        reel = sess.scalar(select(Reel).options(joinedload(Reel.flags)).where(Reel.id == reel_id))
+        if reel is None:
+            raise HTTPException(status_code=404, detail="Reel not found")
+        reel.owner_approved = True
+        for f in reel.flags:
+            if f.type == FlagType.OWNER_MISMATCH.value:
+                f.resolved = True
+        if reel.status == ReelStatus.FLAGGED.value and all(f.resolved for f in reel.flags):
+            reel.status = ReelStatus.ACTIVE.value
+    return {"ok": True}
+
+
+@api_router.post("/flags/{flag_id}/resolve")
+async def resolve_flag(flag_id: int, runtime: AppRuntime = Depends(get_runtime)) -> dict[str, bool]:
+    with runtime.db.session() as sess:
+        flag = sess.get(Flag, flag_id)
+        if flag is None:
+            raise HTTPException(status_code=404, detail="Flag not found")
+        flag.resolved = True
+        reel = sess.scalar(select(Reel).options(joinedload(Reel.flags)).where(Reel.id == flag.reel_id))
+        if reel and reel.status == ReelStatus.FLAGGED.value and all(f.resolved for f in reel.flags):
+            reel.status = ReelStatus.ACTIVE.value
+    return {"ok": True}
+
+
+@api_router.delete("/reels/{reel_id}")
+async def delete_reel(reel_id: int, runtime: AppRuntime = Depends(get_runtime)) -> dict[str, bool]:
+    with runtime.db.session() as sess:
+        reel = sess.get(Reel, reel_id)
+        if reel is None:
+            raise HTTPException(status_code=404, detail="Reel not found")
+        sess.delete(reel)
+    return {"ok": True}
+
+
+@api_router.get("/clippers")
+async def list_clippers(
+    range_expr: str = Query(default="30D"),
+    verified_only: bool = Query(default=False),
+    runtime: AppRuntime = Depends(get_runtime),
+) -> list[dict[str, Any]]:
+    with runtime.db.session() as sess:
+        settings = load_settings(sess)
+        tz_name = str(settings.get("timezone", "Asia/Calcutta"))
+        window = _resolve_window(sess, range_expr, tz_name)
+        clippers = list(
+            sess.scalars(
+                select(Clipper)
+                .options(
+                    joinedload(Clipper.accounts),
+                    joinedload(Clipper.reels).joinedload(Reel.campaign),
+                    joinedload(Clipper.reels).joinedload(Reel.snapshots),
+                    joinedload(Clipper.reels).joinedload(Reel.flags),
+                )
+                .order_by(Clipper.created_at.desc())
+            )
+            .unique()
+            .all()
+        )
+        out: list[dict[str, Any]] = []
+        for cl in clippers:
+            active_reels = [r for r in cl.reels if r.deleted_at is None]
+            rc_list = _to_calc_inputs(active_reels)
+            metrics = [compute_reel_metrics(rc, window, verified_only=verified_only) for rc in rc_list]
+            series = compute_daily_series(rc_list, window, verified_only=verified_only)
+            token_status = runtime.providers.graph.get_clipper_token_status(cl.id)
+            out.append(
+                {
+                    "id": cl.id,
+                    "display_name": cl.display_name,
+                    "notes": cl.notes,
+                    "custom_cpm_rate": cl.custom_cpm_rate,
+                    "auto_created": cl.auto_created,
+                    "created_at": _ensure_utc(cl.created_at).isoformat() if cl.created_at else None,
+                    "accounts": [
+                        {
+                            "id": acc.id,
+                            "instagram_username": acc.instagram_username,
+                            "owner_id": acc.owner_id,
+                            "graph_connected": acc.graph_connected,
+                        }
+                        for acc in cl.accounts
+                    ],
+                    "graph_status": token_status,
+                    "reel_count": len(active_reels),
+                    "gained_views": sum(m.gained_views for m in metrics),
+                    "current_views": sum(m.current_views for m in metrics),
+                    "payout_owed": round(sum(m.payout for m in metrics), 2),
+                    "mini_series": [{"label": p["label"], "views": p["gained_views"]} for p in series[-10:]],
+                }
+            )
+        return out
+
+
+@api_router.get("/clippers/{clipper_id}")
+async def get_clipper_detail(
+    clipper_id: int,
+    range_expr: str = Query(default="30D"),
+    verified_only: bool = Query(default=False),
+    runtime: AppRuntime = Depends(get_runtime),
+) -> dict[str, Any]:
+    with runtime.db.session() as sess:
+        cl = sess.scalar(
+            select(Clipper)
+            .options(joinedload(Clipper.accounts))
+            .where(Clipper.id == clipper_id)
+        )
+        if cl is None:
+            raise HTTPException(status_code=404, detail="Clipper not found")
+        dash = _build_dashboard_payload(
+            sess,
+            range_expr=range_expr,
+            campaign_id=None,
+            clipper_id=clipper_id,
+            verified_only=verified_only,
+            runtime=runtime,
+        )
+        return {
+            "id": cl.id,
+            "display_name": cl.display_name,
+            "notes": cl.notes,
+            "custom_cpm_rate": cl.custom_cpm_rate,
+            "accounts": [
+                {"id": a.id, "instagram_username": a.instagram_username, "graph_connected": a.graph_connected}
+                for a in cl.accounts
+            ],
+            "graph_status": runtime.providers.graph.get_clipper_token_status(cl.id),
+            "dashboard": dash,
+        }
+
+
+@api_router.post("/clippers")
+async def create_clipper(body: ClipperCreate, runtime: AppRuntime = Depends(get_runtime)) -> dict[str, Any]:
+    with runtime.db.session() as sess:
+        cl = Clipper(
+            display_name=body.display_name.strip(),
+            notes=body.notes.strip(),
+            custom_cpm_rate=body.custom_cpm_rate,
+        )
+        sess.add(cl)
+        sess.flush()
+        seen: set[str] = set()
+        for raw_handle in body.instagram_usernames:
+            clean = raw_handle.strip().lstrip("@").lower()
+            if clean and clean not in seen:
+                seen.add(clean)
+                sess.add(ClipperAccount(clipper_id=cl.id, instagram_username=clean, graph_connected=False))
+        return {"id": cl.id, "display_name": cl.display_name}
+
+
+@api_router.patch("/clippers/{clipper_id}")
+async def update_clipper(
+    clipper_id: int,
+    body: ClipperUpdate,
+    runtime: AppRuntime = Depends(get_runtime),
+) -> dict[str, bool]:
+    with runtime.db.session() as sess:
+        cl = sess.scalar(
+            select(Clipper).options(joinedload(Clipper.accounts)).where(Clipper.id == clipper_id)
+        )
+        if cl is None:
+            raise HTTPException(status_code=404, detail="Clipper not found")
+        if body.display_name is not None:
+            cl.display_name = body.display_name.strip()
+        if body.notes is not None:
+            cl.notes = body.notes.strip()
+        if body.clear_custom_cpm_rate:
+            cl.custom_cpm_rate = None
+        elif body.custom_cpm_rate is not None:
+            cl.custom_cpm_rate = body.custom_cpm_rate
+        if body.instagram_usernames is not None:
+            existing_map = {a.instagram_username: a for a in cl.accounts}
+            desired = {u.strip().lstrip("@").lower() for u in body.instagram_usernames if u.strip()}
+            for acc in list(cl.accounts):
+                if acc.instagram_username not in desired:
+                    sess.delete(acc)
+            for handle in desired:
+                if handle not in existing_map:
+                    sess.add(ClipperAccount(clipper_id=cl.id, instagram_username=handle, graph_connected=False))
+    return {"ok": True}
+
+
+@api_router.delete("/clippers/{clipper_id}")
+async def delete_clipper(
+    clipper_id: int,
+    delete_reels: bool = Query(default=False),
+    runtime: AppRuntime = Depends(get_runtime),
+) -> dict[str, bool]:
+    now = datetime.now(UTC)
+    with runtime.db.session() as sess:
+        cl = sess.get(Clipper, clipper_id)
+        if cl is None:
+            raise HTTPException(status_code=404, detail="Clipper not found")
+        reels = list(sess.scalars(select(Reel).where(Reel.clipper_id == clipper_id)).all())
+        for r in reels:
+            if delete_reels and r.deleted_at is None:
+                r.deleted_at = now
+            r.clipper_id = None
+            if not delete_reels and r.deleted_at is None:
+                r.status = ReelStatus.NEEDS_OWNER.value
+        sess.delete(cl)
+    return {"ok": True}
+
+
+@api_router.post("/clippers/bulk-delete")
+async def bulk_delete_clippers(
+    body: BulkClipperDeleteRequest,
+    runtime: AppRuntime = Depends(get_runtime),
+) -> dict[str, int]:
+    now = datetime.now(UTC)
+    with runtime.db.session() as sess:
+        clippers = list(
+            sess.scalars(select(Clipper).where(Clipper.id.in_(body.clipper_ids))).all()
+        )
+        reels = list(
+            sess.scalars(select(Reel).where(Reel.clipper_id.in_(body.clipper_ids))).all()
+        )
+        affected_reels = 0
+        for r in reels:
+            if r.deleted_at is None:
+                affected_reels += 1
+                if body.delete_reels:
+                    r.deleted_at = now
+                else:
+                    r.status = ReelStatus.NEEDS_OWNER.value
+            r.clipper_id = None
+        for cl in clippers:
+            sess.delete(cl)
+    return {"deleted_clippers": len(clippers), "affected_reels": affected_reels}
+
+
+@api_router.post("/clippers/{clipper_id}/graph/connect")
+async def connect_clipper_graph(
+    clipper_id: int,
+    runtime: AppRuntime = Depends(get_runtime),
+) -> dict[str, str]:
+    with runtime.db.session() as sess:
+        if sess.get(Clipper, clipper_id) is None:
+            raise HTTPException(status_code=404, detail="Clipper not found")
+    redirect_uri = f"{runtime.base_url}/oauth/instagram/callback"
+    try:
+        auth_url, state = runtime.providers.graph.create_oauth_url(clipper_id, redirect_uri)
+    except ProviderError as exc:
+        raise HTTPException(status_code=400, detail=exc.message) from exc
+    webbrowser.open(auth_url)
+    return {"auth_url": auth_url, "state": state, "redirect_uri": redirect_uri}
+
+
+@api_router.post("/clippers/{clipper_id}/graph/disconnect")
+async def disconnect_clipper_graph(
+    clipper_id: int,
+    runtime: AppRuntime = Depends(get_runtime),
+) -> dict[str, bool]:
+    from cliptrack.secrets_store import clipper_graph_token_key
+
+    runtime.secrets.delete_secret(clipper_graph_token_key(clipper_id))
+    with runtime.db.session() as sess:
+        accs = sess.scalars(select(ClipperAccount).where(ClipperAccount.clipper_id == clipper_id)).all()
+        for acc in accs:
+            acc.graph_connected = False
+    return {"ok": True}
+
+
+@api_router.get("/campaigns")
+async def list_campaigns(
+    range_expr: str = Query(default="Campaign lifetime"),
+    verified_only: bool = Query(default=False),
+    runtime: AppRuntime = Depends(get_runtime),
+) -> list[dict[str, Any]]:
+    with runtime.db.session() as sess:
+        settings = load_settings(sess)
+        tz_name = str(settings.get("timezone", "Asia/Calcutta"))
+        campaigns = list(
+            sess.scalars(
+                select(Campaign)
+                .options(
+                    joinedload(Campaign.reels).joinedload(Reel.clipper),
+                    joinedload(Campaign.reels).joinedload(Reel.snapshots),
+                    joinedload(Campaign.reels).joinedload(Reel.flags),
+                )
+                .order_by(Campaign.created_at.desc())
+            )
+            .unique()
+            .all()
+        )
+        out: list[dict[str, Any]] = []
+        for camp in campaigns:
+            win = _resolve_window(sess, range_expr, tz_name, campaign_id=camp.id)
+            active_reels = [r for r in camp.reels if r.deleted_at is None]
+            rc_list = _to_calc_inputs(active_reels)
+            metrics = [compute_reel_metrics(rc, win, verified_only=verified_only) for rc in rc_list]
+            out.append(
+                {
+                    "id": camp.id,
+                    "name": camp.name,
+                    "cpm_rate": camp.cpm_rate,
+                    "min_views_for_payout": camp.min_views_for_payout,
+                    "max_payout_per_reel": camp.max_payout_per_reel,
+                    "count_mode": camp.count_mode,
+                    "start_date": _ensure_utc(camp.start_date).isoformat() if camp.start_date else None,
+                    "end_date": _ensure_utc(camp.end_date).isoformat() if camp.end_date else None,
+                    "status": camp.status,
+                    "currency": camp.currency,
+                    "reel_count": len(active_reels),
+                    "gained_views": sum(m.gained_views for m in metrics),
+                    "current_views": sum(m.current_views for m in metrics),
+                    "total_payout": round(sum(m.payout for m in metrics), 2),
+                }
+            )
+        return out
+
+
+@api_router.get("/campaigns/{campaign_id}")
+async def get_campaign_detail(
+    campaign_id: int,
+    range_expr: str = Query(default="Campaign lifetime"),
+    verified_only: bool = Query(default=False),
+    runtime: AppRuntime = Depends(get_runtime),
+) -> dict[str, Any]:
+    with runtime.db.session() as sess:
+        camp = sess.get(Campaign, campaign_id)
+        if camp is None:
+            raise HTTPException(status_code=404, detail="Campaign not found")
+        dash = _build_dashboard_payload(
+            sess,
+            range_expr=range_expr,
+            campaign_id=campaign_id,
+            clipper_id=None,
+            verified_only=verified_only,
+            runtime=runtime,
+        )
+        return {
+            "campaign": {
+                "id": camp.id,
+                "name": camp.name,
+                "cpm_rate": camp.cpm_rate,
+                "min_views_for_payout": camp.min_views_for_payout,
+                "max_payout_per_reel": camp.max_payout_per_reel,
+                "count_mode": camp.count_mode,
+                "start_date": _ensure_utc(camp.start_date).isoformat() if camp.start_date else None,
+                "end_date": _ensure_utc(camp.end_date).isoformat() if camp.end_date else None,
+                "status": camp.status,
+                "currency": camp.currency,
+            },
+            "dashboard": dash,
+        }
+
+
+@api_router.post("/campaigns")
+async def create_campaign(body: CampaignCreate, runtime: AppRuntime = Depends(get_runtime)) -> dict[str, Any]:
+    with runtime.db.session() as sess:
+        camp = Campaign(
+            name=body.name.strip(),
+            cpm_rate=body.cpm_rate,
+            min_views_for_payout=body.min_views_for_payout,
+            max_payout_per_reel=body.max_payout_per_reel,
+            count_mode=body.count_mode,
+            start_date=_ensure_utc(body.start_date) or datetime.now(UTC),
+            end_date=_ensure_utc(body.end_date),
+            status=body.status,
+            currency=body.currency.upper(),
+        )
+        sess.add(camp)
+        sess.flush()
+        return {"id": camp.id, "name": camp.name}
+
+
+@api_router.patch("/campaigns/{campaign_id}")
+async def update_campaign(
+    campaign_id: int,
+    body: CampaignUpdate,
+    runtime: AppRuntime = Depends(get_runtime),
+) -> dict[str, bool]:
+    with runtime.db.session() as sess:
+        camp = sess.get(Campaign, campaign_id)
+        if camp is None:
+            raise HTTPException(status_code=404, detail="Campaign not found")
+        if body.name is not None:
+            camp.name = body.name.strip()
+        if body.cpm_rate is not None:
+            camp.cpm_rate = body.cpm_rate
+        if body.min_views_for_payout is not None:
+            camp.min_views_for_payout = body.min_views_for_payout
+        if body.clear_max_payout:
+            camp.max_payout_per_reel = None
+        elif body.max_payout_per_reel is not None:
+            camp.max_payout_per_reel = body.max_payout_per_reel
+        if body.count_mode is not None:
+            camp.count_mode = body.count_mode
+        if body.start_date is not None:
+            camp.start_date = _ensure_utc(body.start_date) or camp.start_date
+        if body.clear_end_date:
+            camp.end_date = None
+        elif body.end_date is not None:
+            camp.end_date = _ensure_utc(body.end_date)
+        if body.status is not None:
+            camp.status = body.status
+        if body.currency is not None:
+            camp.currency = body.currency.upper()
+    return {"ok": True}
+
+
+@api_router.delete("/campaigns/{campaign_id}")
+async def delete_campaign(campaign_id: int, runtime: AppRuntime = Depends(get_runtime)) -> dict[str, bool]:
+    with runtime.db.session() as sess:
+        camp = sess.get(Campaign, campaign_id)
+        if camp is None:
+            raise HTTPException(status_code=404, detail="Campaign not found")
+        sess.delete(camp)
+    return {"ok": True}
+
+
+@api_router.get("/reports/payouts")
+async def payout_report(
+    range_expr: str = Query(default="30D"),
+    campaign_id: int | None = Query(default=None),
+    clipper_id: int | None = Query(default=None),
+    verified_only: bool = Query(default=False),
+    format_type: str = Query(default="json", alias="format"),
+    runtime: AppRuntime = Depends(get_runtime),
+) -> Any:
+    with runtime.db.session() as sess:
+        settings = load_settings(sess)
+        tz_name = str(settings.get("timezone", "Asia/Calcutta"))
+        window = _resolve_window(sess, range_expr, tz_name, campaign_id=campaign_id)
+
+        stmt = (
+            select(Reel)
+            .options(
+                joinedload(Reel.campaign),
+                joinedload(Reel.clipper),
+                joinedload(Reel.snapshots),
+                joinedload(Reel.flags),
+            )
+            .where(Reel.deleted_at.is_(None))
+        )
+        if campaign_id is not None:
+            stmt = stmt.where(Reel.campaign_id == campaign_id)
+        if clipper_id is not None:
+            stmt = stmt.where(Reel.clipper_id == clipper_id)
+
+        reels = list(sess.scalars(stmt).unique().all())
+        rc_list = _to_calc_inputs(reels)
+
+        grouped: dict[tuple[int, int | None], dict[str, Any]] = {}
+        for reel, rc in zip(reels, rc_list, strict=True):
+            m = compute_reel_metrics(rc, window, verified_only=verified_only)
+            key = (rc.campaign_id, rc.clipper_id)
+            row = grouped.setdefault(
+                key,
+                {
+                    "campaign_id": rc.campaign_id,
+                    "campaign_name": rc.campaign_name,
+                    "currency": reel.campaign.currency,
+                    "clipper_id": rc.clipper_id,
+                    "clipper_name": rc.clipper_name,
+                    "cpm_rate": rc.cpm_rate,
+                    "reel_count": 0,
+                    "eligible_reels": 0,
+                    "excluded_reels": 0,
+                    "gained_views": 0,
+                    "verified_views": 0,
+                    "scraped_views": 0,
+                    "manual_views": 0,
+                    "payout": 0.0,
+                },
+            )
+            row["reel_count"] += 1
+            if m.payout_excluded_reason:
+                row["excluded_reels"] += 1
+            else:
+                row["eligible_reels"] += 1
+            row["gained_views"] += m.gained_views
+            row["verified_views"] += m.verified_views
+            row["scraped_views"] += m.scraped_views
+            row["manual_views"] += m.manual_views
+            row["payout"] = round(row["payout"] + m.payout, 2)
+
+        rows = sorted(grouped.values(), key=lambda x: x["payout"], reverse=True)
+
+    if format_type == "csv":
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(
+            [
+                "Campaign",
+                "Clipper",
+                "Currency",
+                "CPM Rate",
+                "Reels",
+                "Eligible Reels",
+                "Excluded Reels",
+                "Gained Views",
+                "Verified Views",
+                "Scraped Views",
+                "Manual Views",
+                "Payout",
+            ]
+        )
+        for r in rows:
+            writer.writerow(
+                [
+                    r["campaign_name"],
+                    r["clipper_name"],
+                    r["currency"],
+                    r["cpm_rate"],
+                    r["reel_count"],
+                    r["eligible_reels"],
+                    r["excluded_reels"],
+                    r["gained_views"],
+                    r["verified_views"],
+                    r["scraped_views"],
+                    r["manual_views"],
+                    r["payout"],
+                ]
+            )
+        return StreamingResponse(
+            iter([buf.getvalue()]),
+            media_type="text/csv",
+            headers={"Content-Disposition": 'attachment; filename="cliptrack-payouts.csv"'},
+        )
+
+    return {"window": {"label": window.label}, "verified_only": verified_only, "rows": rows}
+
+
+@api_router.get("/settings")
+async def get_settings(runtime: AppRuntime = Depends(get_runtime)) -> dict[str, Any]:
+    with runtime.db.session() as sess:
+        settings = load_settings(sess)
+        active_reels = (
+            sess.query(Reel)
+            .filter(
+                Reel.deleted_at.is_(None),
+                Reel.status.in_(["queued", "active", "flagged", "needs_owner"]),
+            )
+            .count()
+        )
+    rate_cfg = rate_config_from_settings(settings)
+    cycle = estimate_full_cycle_minutes(active_reels, rate_cfg)
+    return {
+        "settings": settings,
+        "cycle_estimate": cycle,
+        "start_with_windows": is_start_with_windows_enabled(),
+        "session_status": runtime.providers.session.get_session_status(),
+        "meta_configured": runtime.providers.graph.has_app_credentials(),
+        "meta_app_id": runtime.secrets.get_secret(KEY_META_APP_ID) or "",
+        "provider_health": runtime.providers.health_snapshot(),
+        "ytdlp_status": runtime.providers.ytdlp.update_status,
+        "data_dir": str(runtime.config.data_dir),
+    }
+
+
+@api_router.patch("/settings")
+async def update_settings(
+    body: SettingsUpdateRequest,
+    runtime: AppRuntime = Depends(get_runtime),
+) -> dict[str, Any]:
+    updates = body.model_dump(exclude_none=True)
+    start_win = updates.pop("start_with_windows", None)
+    if start_win is not None:
+        set_start_with_windows(bool(start_win))
+
+    if "timezone" in updates:
+        from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+        try:
+            ZoneInfo(str(updates["timezone"]))
+        except ZoneInfoNotFoundError as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid timezone: {updates['timezone']}") from exc
+
+    with runtime.db.session() as sess:
+        saved = save_settings(sess, updates)
+
+    runtime.providers.update_rate_config(rate_config_from_settings(saved))
+    if isinstance(saved.get("provider_order"), list):
+        runtime.providers.set_provider_order([str(p) for p in saved["provider_order"]])
+    runtime.scheduler.set_paused(bool(saved.get("tracking_paused", False)))
+    return await get_settings(runtime)
+
+
+@api_router.post("/settings/burner-login")
+async def burner_login(runtime: AppRuntime = Depends(get_runtime)) -> dict[str, Any]:
+    try:
+        status_res = await runtime.providers.session.interactive_login(timeout_sec=300)
+        runtime.providers.health["session"].record_success()
+        runtime.providers.health["ytdlp"].record_success()
+        runtime.providers.scrape_limiter.clear_pause()
+        return {"ok": True, "session_status": status_res}
+    except ProviderError as exc:
+        raise HTTPException(status_code=400, detail=f"{exc.code.value}: {exc.message}") from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Login failed: {exc}") from exc
+
+
+@api_router.post("/settings/burner-validate")
+async def burner_validate(runtime: AppRuntime = Depends(get_runtime)) -> dict[str, Any]:
+    try:
+        status_res = await runtime.providers.session.validate_session()
+        runtime.providers.health["session"].record_success()
+        runtime.providers.health["ytdlp"].record_success()
+        runtime.providers.scrape_limiter.clear_pause()
+        return {"ok": True, "session_status": status_res}
+    except ProviderError as exc:
+        if exc.code in (
+            exc.code.AUTH_FAILED,
+            exc.code.CHECKPOINT_REQUIRED,
+        ):
+            runtime.providers.health["session"].record_failure(
+                exc.message, is_auth_or_checkpoint=True
+            )
+        raise HTTPException(status_code=400, detail=f"{exc.code.value}: {exc.message}") from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Validation failed: {exc}") from exc
+
+
+@api_router.post("/settings/burner-logout")
+async def burner_logout(runtime: AppRuntime = Depends(get_runtime)) -> dict[str, bool]:
+    runtime.providers.session.clear_session()
+    return {"ok": True}
+
+
+@api_router.post("/settings/meta-credentials")
+async def save_meta_credentials(
+    body: MetaCredentialsRequest,
+    runtime: AppRuntime = Depends(get_runtime),
+) -> dict[str, bool]:
+    runtime.secrets.set_secret(KEY_META_APP_ID, body.app_id.strip())
+    runtime.secrets.set_secret(KEY_META_APP_SECRET, body.app_secret.strip())
+    return {"ok": True}
+
+
+@api_router.post("/providers/test")
+async def test_provider_endpoint(
+    body: ProviderTestRequest,
+    runtime: AppRuntime = Depends(get_runtime),
+) -> dict[str, Any]:
+    try:
+        normalize_instagram_url(body.test_url)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    res = await runtime.providers.test_provider(
+        body.provider,
+        body.test_url,
+        graph_clipper_id=body.clipper_id,
+    )
+    return {
+        "provider": res.provider,
+        "ok": res.ok,
+        "latency_ms": res.latency_ms,
+        "error_code": res.error_code,
+        "error_message": res.error_message,
+        "views": res.views,
+        "owner_username": res.owner_username,
+    }
+
+
+@api_router.post("/sync/refresh-all")
+async def refresh_all_now(runtime: AppRuntime = Depends(get_runtime)) -> dict[str, Any]:
+    asyncio.create_task(runtime.scheduler.run_due_refresh(reason="manual_refresh_all", force_all=True))
+    return {"started": True}
+
+
+@api_router.post("/sync/pause")
+async def toggle_pause(
+    paused: bool = Query(...),
+    runtime: AppRuntime = Depends(get_runtime),
+) -> dict[str, bool]:
+    runtime.scheduler.set_paused(paused)
+    with runtime.db.session() as sess:
+        save_settings(sess, {"tracking_paused": paused})
+    return {"paused": paused}
+
+
+@api_router.post("/settings/demo-data")
+async def load_demo_data_endpoint(runtime: AppRuntime = Depends(get_runtime)) -> dict[str, int]:
+    with runtime.db.session() as sess:
+        return load_demo_data(sess)
+
+
+@api_router.get("/backups")
+async def get_backups(runtime: AppRuntime = Depends(get_runtime)) -> dict[str, Any]:
+    return {
+        "backups_dir": str(runtime.config.backups_dir),
+        "items": list_backups(runtime.config.backups_dir),
+    }
+
+
+@api_router.post("/backups/create")
+async def create_backup_now(runtime: AppRuntime = Depends(get_runtime)) -> dict[str, str]:
+    path = create_sqlite_backup(runtime.config.db_path, runtime.config.backups_dir, daily_slot=False)
+    return {"path": str(path), "filename": path.name}
+
+
+@api_router.post("/backups/export")
+async def export_backup_to_path(
+    dest_path: str = Query(...),
+    runtime: AppRuntime = Depends(get_runtime),
+) -> dict[str, str]:
+    tmp = create_sqlite_backup(runtime.config.db_path, runtime.config.backups_dir, daily_slot=False)
+    dest = Path(dest_path)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(tmp, dest)
+    return {"exported_to": str(dest)}
+
+
+@api_router.post("/backups/restore")
+async def restore_backup_from_path(
+    source_path: str = Query(...),
+    runtime: AppRuntime = Depends(get_runtime),
+) -> dict[str, str]:
+    try:
+        safety = validate_and_restore_sqlite(
+            Path(source_path),
+            runtime.config.db_path,
+            runtime.config.backups_dir,
+        )
+        return {"restored": "ok", "safety_backup": str(safety)}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@public_router.get("/oauth/instagram/callback", response_class=HTMLResponse)
+async def instagram_oauth_callback(
+    code: str | None = Query(default=None),
+    state: str | None = Query(default=None),
+    error: str | None = Query(default=None),
+    error_description: str | None = Query(default=None),
+    runtime: AppRuntime = Depends(get_runtime),
+) -> Response:
+    if error:
+        return HTMLResponse(
+            f"""<!doctype html><html><body style="font-family:system-ui;background:#0b1020;color:#e5e7eb;padding:40px;">
+            <h2>Instagram authorization failed</h2><p>{error}: {error_description or ""}</p>
+            <p>You can close this tab and return to ClipTrack.</p></body></html>""",
+            status_code=400,
+        )
+    if not code or not state:
+        return HTMLResponse("<h3>Missing code or state parameter.</h3>", status_code=400)
+
+    try:
+        info = await runtime.providers.graph.complete_oauth_callback(code, state)
+        clipper_id = int(info["clipper_id"])
+        username = str(info.get("username") or "").lower().lstrip("@")
+        ig_user_id = str(info.get("ig_user_id") or "")
+        with runtime.db.session() as sess:
+            accs = sess.scalars(
+                select(ClipperAccount).where(ClipperAccount.clipper_id == clipper_id)
+            ).all()
+            matched = False
+            for acc in accs:
+                if not username or acc.instagram_username == username:
+                    acc.graph_connected = True
+                    acc.ig_user_id = ig_user_id
+                    matched = True
+            if not matched and username:
+                sess.add(
+                    ClipperAccount(
+                        clipper_id=clipper_id,
+                        instagram_username=username,
+                        graph_connected=True,
+                        ig_user_id=ig_user_id,
+                    )
+                )
+        return HTMLResponse(
+            f"""<!doctype html><html><body style="font-family:system-ui;background:#070b14;color:#f1f5f9;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;">
+            <div style="background:rgba(255,255,255,0.08);border:1px solid rgba(255,255,255,0.16);border-radius:20px;padding:32px 40px;max-width:440px;text-align:center;">
+            <h2 style="margin:0 0 10px;color:#22d3ee;">Connected @{username or "Instagram"}</h2>
+            <p style="margin:0;color:#cbd5e1;">ClipTrack received your Instagram Graph API token. You can close this tab now.</p>
+            </div></body></html>"""
+        )
+    except ProviderError as exc:
+        return HTMLResponse(
+            f"""<!doctype html><html><body style="font-family:system-ui;background:#0b1020;color:#fca5a5;padding:40px;">
+            <h2>Authorization error</h2><p>{exc.message}</p></body></html>""",
+            status_code=400,
+        )
