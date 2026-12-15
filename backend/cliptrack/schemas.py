@@ -8,12 +8,24 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 
+class ViewTierSchema(BaseModel):
+    from_views: int = Field(ge=0)
+    counted_views: int = Field(ge=0)
+
+
 class CampaignCreate(BaseModel):
     name: str = Field(min_length=1, max_length=200)
-    cpm_rate: float = Field(ge=0.0)
+    cpm_rate: float = Field(gt=0.0)
     min_views_for_payout: int = Field(default=0, ge=0)
-    max_payout_per_reel: float | None = Field(default=None, ge=0.0)
+    max_payout_per_reel: float | None = Field(default=None, gt=0.0)
     count_mode: Literal["POSTED", "SINCE_SUBMISSION"] = "POSTED"
+    payout_mode: Literal["PER_REEL", "CAMPAIGN_TOTAL"] = "PER_REEL"
+    count_partial_thousands: bool = True
+    min_total_views: int | None = Field(default=None, gt=0)
+    budget_cap: float | None = Field(default=None, gt=0.0)
+    view_counting_mode: Literal["EXACT", "STEP", "TIERS"] = "EXACT"
+    view_step: int | None = Field(default=None, gt=0)
+    view_tiers: list[ViewTierSchema] = Field(default_factory=list)
     start_date: datetime
     end_date: datetime | None = None
     status: Literal["active", "paused", "completed"] = "active"
@@ -22,11 +34,21 @@ class CampaignCreate(BaseModel):
 
 class CampaignUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=200)
-    cpm_rate: float | None = Field(default=None, ge=0.0)
+    cpm_rate: float | None = Field(default=None, gt=0.0)
     min_views_for_payout: int | None = Field(default=None, ge=0)
-    max_payout_per_reel: float | None = Field(default=None, ge=0.0)
+    max_payout_per_reel: float | None = Field(default=None, gt=0.0)
     clear_max_payout: bool = False
     count_mode: Literal["POSTED", "SINCE_SUBMISSION"] | None = None
+    payout_mode: Literal["PER_REEL", "CAMPAIGN_TOTAL"] | None = None
+    count_partial_thousands: bool | None = None
+    min_total_views: int | None = Field(default=None, gt=0)
+    clear_min_total_views: bool = False
+    budget_cap: float | None = Field(default=None, gt=0.0)
+    clear_budget_cap: bool = False
+    view_counting_mode: Literal["EXACT", "STEP", "TIERS"] | None = None
+    view_step: int | None = Field(default=None, gt=0)
+    clear_view_step: bool = False
+    view_tiers: list[ViewTierSchema] | None = None
     start_date: datetime | None = None
     end_date: datetime | None = None
     clear_end_date: bool = False

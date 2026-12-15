@@ -30,6 +30,17 @@ class CountMode(StrEnum):
     SINCE_SUBMISSION = "SINCE_SUBMISSION"
 
 
+class PayoutMode(StrEnum):
+    PER_REEL = "PER_REEL"
+    CAMPAIGN_TOTAL = "CAMPAIGN_TOTAL"
+
+
+class ViewCountingMode(StrEnum):
+    EXACT = "EXACT"
+    STEP = "STEP"
+    TIERS = "TIERS"
+
+
 class CampaignStatus(StrEnum):
     ACTIVE = "active"
     PAUSED = "paused"
@@ -83,6 +94,16 @@ class Campaign(Base):
     count_mode: Mapped[str] = mapped_column(
         String(32), nullable=False, default=CountMode.POSTED.value
     )
+    payout_mode: Mapped[str] = mapped_column(
+        String(32), nullable=False, default=PayoutMode.PER_REEL.value
+    )
+    count_partial_thousands: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    min_total_views: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    budget_cap: Mapped[float | None] = mapped_column(Float, nullable=True)
+    view_counting_mode: Mapped[str] = mapped_column(
+        String(32), nullable=False, default=ViewCountingMode.EXACT.value
+    )
+    view_step: Mapped[int | None] = mapped_column(Integer, nullable=True)
     start_date: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     end_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     status: Mapped[str] = mapped_column(
@@ -94,6 +115,49 @@ class Campaign(Base):
     )
 
     reels: Mapped[list[Reel]] = relationship(back_populates="campaign", cascade="all, delete-orphan")
+    view_tiers: Mapped[list[CampaignViewTier]] = relationship(
+        back_populates="campaign",
+        cascade="all, delete-orphan",
+        order_by="CampaignViewTier.from_views.asc()",
+    )
+    settings_history: Mapped[list[CampaignSettingsHistory]] = relationship(
+        back_populates="campaign",
+        cascade="all, delete-orphan",
+        order_by="CampaignSettingsHistory.changed_at.desc()",
+    )
+
+
+class CampaignViewTier(Base):
+    """Custom threshold tiers mapping from_views -> counted_views for TIERS counting mode."""
+
+    __tablename__ = "campaign_view_tiers"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    campaign_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("campaigns.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    from_views: Mapped[int] = mapped_column(Integer, nullable=False)
+    counted_views: Mapped[int] = mapped_column(Integer, nullable=False)
+
+    campaign: Mapped[Campaign] = relationship(back_populates="view_tiers")
+
+
+class CampaignSettingsHistory(Base):
+    """Audit log of payout-affecting changes to campaign configuration."""
+
+    __tablename__ = "campaign_settings_history"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    campaign_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("campaigns.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    changed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )
+    old_values: Mapped[str] = mapped_column(Text, nullable=False)
+    new_values: Mapped[str] = mapped_column(Text, nullable=False)
+
+    campaign: Mapped[Campaign] = relationship(back_populates="settings_history")
 
 
 class Clipper(Base):

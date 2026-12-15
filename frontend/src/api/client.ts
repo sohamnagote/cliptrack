@@ -2,12 +2,14 @@ import type {
   AppSettings,
   BackupEntry,
   CampaignDetailResponse,
+  CampaignEditPreviewResponse,
   CampaignItem,
   ClipperDetailResponse,
   ClipperItem,
   CrossCheckResponse,
   DashboardResponse,
   HealthResponse,
+  PayoutMode,
   PayoutReportResponse,
   ProviderTestResult,
   ReelDetailResponse,
@@ -15,6 +17,8 @@ import type {
   SettingsResponse,
   TimeParseResponse,
   TrashReelItem,
+  ViewCountingMode,
+  ViewTierRule,
 } from "../types";
 
 interface LaunchConfig {
@@ -325,6 +329,13 @@ export const api = {
     min_views_for_payout: number;
     max_payout_per_reel: number | null;
     count_mode: "POSTED" | "SINCE_SUBMISSION";
+    payout_mode: PayoutMode;
+    count_partial_thousands: boolean;
+    min_total_views: number | null;
+    budget_cap: number | null;
+    view_counting_mode: ViewCountingMode;
+    view_step: number | null;
+    view_tiers: ViewTierRule[];
     start_date: string;
     end_date: string | null;
     status: "active" | "paused" | "completed";
@@ -335,6 +346,41 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  previewCampaignEdit: (
+    id: number,
+    payload: Partial<{
+      name: string;
+      cpm_rate: number;
+      min_views_for_payout: number;
+      max_payout_per_reel: number | null;
+      clear_max_payout: boolean;
+      count_mode: "POSTED" | "SINCE_SUBMISSION";
+      payout_mode: PayoutMode;
+      count_partial_thousands: boolean;
+      min_total_views: number | null;
+      clear_min_total_views: boolean;
+      budget_cap: number | null;
+      clear_budget_cap: boolean;
+      view_counting_mode: ViewCountingMode;
+      view_step: number | null;
+      clear_view_step: boolean;
+      view_tiers: ViewTierRule[];
+      start_date: string;
+      end_date: string | null;
+      clear_end_date: boolean;
+      status: "active" | "paused" | "completed";
+      currency: string;
+    }>,
+    params?: { range_expr?: string; verified_only?: boolean }
+  ) =>
+    request<CampaignEditPreviewResponse>(
+      `/api/campaigns/${id}/preview-payout${buildQuery(params ?? { range_expr: "Campaign lifetime" })}`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }
+    ),
+
   updateCampaign: (
     id: number,
     payload: Partial<{
@@ -344,6 +390,16 @@ export const api = {
       max_payout_per_reel: number | null;
       clear_max_payout: boolean;
       count_mode: "POSTED" | "SINCE_SUBMISSION";
+      payout_mode: PayoutMode;
+      count_partial_thousands: boolean;
+      min_total_views: number | null;
+      clear_min_total_views: boolean;
+      budget_cap: number | null;
+      clear_budget_cap: boolean;
+      view_counting_mode: ViewCountingMode;
+      view_step: number | null;
+      clear_view_step: boolean;
+      view_tiers: ViewTierRule[];
       start_date: string;
       end_date: string | null;
       clear_end_date: boolean;

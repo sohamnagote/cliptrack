@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 import statistics
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -198,21 +197,6 @@ def detect_view_drop_anomaly(
     return drop_ratio > threshold_ratio, drop_ratio
 
 
-def calculate_payout(
-    gained_views: int,
-    rate: float,
-    min_views_for_payout: int,
-    max_payout_per_reel: float | None,
-) -> float:
-    """Compute payout = floor(gained_views / 1000 * rate) with min threshold and max cap."""
-    if gained_views <= 0 or gained_views < min_views_for_payout or rate <= 0:
-        return 0.0
-    amount = float(math.floor((gained_views / 1000.0) * rate))
-    if max_payout_per_reel is not None:
-        amount = min(amount, float(max_payout_per_reel))
-    return max(0.0, amount)
-
-
 def check_ownership_match(
     owner_username: str | None,
     registered_usernames: Sequence[str],
@@ -320,15 +304,10 @@ def compute_reel_metrics(
 
     excluded_reason: str | None = None
     if reel.has_unresolved_owner_mismatch and not reel.owner_approved:
-        payout = 0.0
         excluded_reason = "OWNER_MISMATCH pending approval"
-    else:
-        payout = calculate_payout(
-            gained,
-            reel.cpm_rate,
-            reel.min_views_for_payout,
-            reel.max_payout_per_reel,
-        )
+
+    # Payouts are computed exclusively by cliptrack.core.payouts.compute_campaign_payout.
+    payout = 0.0
 
     latest = all_snaps[-1] if all_snaps else None
     engagement_rate: float | None = None

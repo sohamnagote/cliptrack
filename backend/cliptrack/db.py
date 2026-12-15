@@ -41,6 +41,14 @@ def create_db_engine(sqlite_url: str) -> Engine:
 def _reconcile_legacy_schema(engine: Engine) -> None:
     """Non-destructively add any missing columns/indexes if upgrading an older database."""
     add_columns: dict[str, list[tuple[str, str]]] = {
+        "campaigns": [
+            ("payout_mode", "VARCHAR(32) NOT NULL DEFAULT 'PER_REEL'"),
+            ("count_partial_thousands", "BOOLEAN NOT NULL DEFAULT 1"),
+            ("min_total_views", "INTEGER"),
+            ("budget_cap", "FLOAT"),
+            ("view_counting_mode", "VARCHAR(32) NOT NULL DEFAULT 'EXACT'"),
+            ("view_step", "INTEGER"),
+        ],
         "clippers": [
             ("auto_created", "BOOLEAN NOT NULL DEFAULT 0"),
         ],
@@ -132,10 +140,10 @@ def _reconcile_legacy_schema(engine: Engine) -> None:
             text("CREATE TABLE IF NOT EXISTS alembic_version (version_num VARCHAR(32) NOT NULL)")
         )
         conn.execute(text("DELETE FROM alembic_version"))
-        conn.execute(text("INSERT INTO alembic_version (version_num) VALUES ('0003_clipper_profile_and_trust')"))
+        conn.execute(text("INSERT INTO alembic_version (version_num) VALUES ('0004_campaign_payout_and_counting')"))
 
 
-def _is_db_at_head(db_path: Path, head_rev: str = "0003_clipper_profile_and_trust") -> bool:
+def _is_db_at_head(db_path: Path, head_rev: str = "0004_campaign_payout_and_counting") -> bool:
     if not db_path.is_file() or db_path.stat().st_size == 0:
         return False
     conn = sqlite3.connect(str(db_path))

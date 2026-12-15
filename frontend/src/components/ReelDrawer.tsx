@@ -219,10 +219,18 @@ export function ReelDrawer({ reelId, rangeExpr, onClose, onChanged }: ReelDrawer
             {/* Metrics Grid */}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               <div className="p-3 rounded-2xl bg-white/[0.04] border border-white/10">
-                <div className="text-[11px] text-slate-400">Current Views</div>
+                <div className="text-[11px] text-slate-400">Raw / Counted Views</div>
                 <div className="text-lg font-semibold text-white tabular-nums mt-0.5">
-                  {detail.metrics.current_views.toLocaleString()}
+                  {detail.metrics.gained_views.toLocaleString()} /{" "}
+                  <span className="text-emerald-300">
+                    {(detail.metrics.counted_views ?? detail.metrics.gained_views).toLocaleString()}
+                  </span>
                 </div>
+                {detail.metrics.below_minimum && (detail.metrics.views_needed_for_minimum ?? 0) > 0 && (
+                  <div className="text-[10px] text-amber-300 mt-0.5">
+                    Below minimum, needs {(detail.metrics.views_needed_for_minimum ?? 0).toLocaleString()} more
+                  </div>
+                )}
               </div>
               <div className="p-3 rounded-2xl bg-white/[0.04] border border-white/10">
                 <div className="text-[11px] text-slate-400">24h Velocity</div>

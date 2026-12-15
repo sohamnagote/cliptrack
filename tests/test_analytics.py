@@ -7,7 +7,6 @@ from datetime import UTC, datetime
 from cliptrack.core.analytics import (
     ReelCalcInput,
     SnapshotPoint,
-    calculate_payout,
     check_ownership_match,
     compute_clipper_trust_score,
     compute_reel_trust_score,
@@ -17,7 +16,13 @@ from cliptrack.core.analytics import (
     gained_views_in_window,
     views_at,
 )
-from cliptrack.models import ConfidenceLevel, CountMode
+from cliptrack.core.payouts import (
+    CampaignPayoutConfig,
+    ReelPayoutInput,
+    compute_campaign_payout,
+)
+from cliptrack.core.time_parser import parse_time_range
+from cliptrack.models import ConfidenceLevel, CountMode, PayoutMode
 
 
 def _dt(day: int, hour: int = 0) -> datetime:
@@ -91,12 +96,40 @@ def test_monotonic_gain_never_negative() -> None:
 
 
 def test_payout_floor_min_and_cap() -> None:
+    win = parse_time_range("Campaign lifetime", tz_name="UTC", campaign_start=_dt(1, 0), now=_dt(10, 0))
+
+    def _per_reel_owed(views: int) -> float:
+        cfg = CampaignPayoutConfig(
+            campaign_id=1,
+            campaign_name="T",
+            currency="USD",
+            cpm_rate=2.0,
+            payout_mode=PayoutMode.PER_REEL.value,
+            min_views_for_payout=5000,
+            max_payout_per_reel=100.0,
+        )
+        reel = ReelPayoutInput(
+            reel_id=1,
+            shortcode="S1",
+            clipper_id=1,
+            clipper_name="C1",
+            clipper_custom_cpm_rate=None,
+            posted_at_utc=_dt(2, 0),
+            submitted_at_utc=_dt(2, 1),
+            status="active",
+            owner_approved=True,
+            has_unresolved_owner_mismatch=False,
+            has_unresolved_duplicate=False,
+            snapshots=(SnapshotPoint(captured_at=_dt(3, 0), views=views),),
+        )
+        return compute_campaign_payout(cfg, [reel], win).total_owed
+
     # Below minimum threshold -> 0
-    assert calculate_payout(4999, rate=2.0, min_views_for_payout=5000, max_payout_per_reel=100.0) == 0.0
+    assert _per_reel_owed(4999) == 0.0
     # Floor(5999 / 1000 * 2.0) = floor(11.998) = 11.0
-    assert calculate_payout(5999, rate=2.0, min_views_for_payout=5000, max_payout_per_reel=100.0) == 11.0
+    assert _per_reel_owed(5999) == 11.0
     # Max cap applied
-    assert calculate_payout(200_000, rate=2.0, min_views_for_payout=5000, max_payout_per_reel=100.0) == 100.0
+    assert _per_reel_owed(200_000) == 100.0
 
 
 def test_ownership_and_fraud_hints() -> None:

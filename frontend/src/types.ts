@@ -110,12 +110,95 @@ export interface ReelFlag {
   created_at: string | null;
 }
 
+export type PayoutMode = "PER_REEL" | "CAMPAIGN_TOTAL";
+export type ViewCountingMode = "EXACT" | "STEP" | "TIERS";
+
+export interface ViewTierRule {
+  from_views: number;
+  counted_views: number;
+}
+
+export interface CampaignSettingsHistoryItem {
+  id: number;
+  changed_at: string | null;
+  old_values: Record<string, unknown>;
+  new_values: Record<string, unknown>;
+}
+
+export interface CampaignClipperShare {
+  clipper_id: number | null;
+  clipper_name: string;
+  cpm_rate: number;
+  uses_custom_rate: boolean;
+  reel_count: number;
+  eligible_reels: number;
+  excluded_reels: number;
+  raw_views: number;
+  counted_views: number;
+  verified_views: number;
+  scraped_views: number;
+  manual_views: number;
+  share_percent: number;
+  payout: number;
+  payout_cents: number;
+}
+
+export interface CampaignPayoutSummary {
+  campaign_id: number;
+  campaign_name: string;
+  currency: string;
+  payout_mode: PayoutMode;
+  view_counting_mode: ViewCountingMode;
+  window_label: string;
+  cpm_rate: number;
+  count_partial_thousands: boolean;
+  min_views_per_reel: number;
+  min_total_views: number | null;
+  budget_cap: number | null;
+  total_raw_views: number;
+  total_counted_views: number;
+  billable_views: number;
+  raw_calculated_owed: number;
+  total_owed: number;
+  total_owed_cents: number;
+  min_total_reached: boolean;
+  views_left_to_unlock: number;
+  budget_cap_reached: boolean;
+  uses_custom_rates: boolean;
+  formula_text: string;
+  clipper_shares: CampaignClipperShare[];
+}
+
+export interface CampaignEditPreviewResponse {
+  payout_fields_changed: boolean;
+  currency: string;
+  window_label: string;
+  before_owed: number;
+  after_owed: number;
+  difference: number;
+  before_counted_views: number;
+  after_counted_views: number;
+  clipper_diffs: Array<{
+    clipper_id: number | null;
+    clipper_name: string;
+    before_payout: number;
+    after_payout: number;
+    difference: number;
+    before_counted_views: number;
+    after_counted_views: number;
+  }>;
+}
+
 export interface ReelListItem {
   id: number;
   shortcode: string;
   url: string;
   campaign_id: number;
   campaign_name: string;
+  payout_mode?: PayoutMode;
+  view_counting_mode?: ViewCountingMode;
+  view_step?: number | null;
+  min_views_for_payout?: number;
   currency: string;
   clipper_id: number | null;
   clipper_name: string;
@@ -134,6 +217,9 @@ export interface ReelListItem {
   last_error_code: string | null;
   current_views: number;
   gained_views: number;
+  counted_views?: number;
+  below_minimum?: boolean;
+  views_needed_for_minimum?: number;
   velocity_24h: number;
   payout: number;
   payout_excluded_reason: string | null;
@@ -177,6 +263,9 @@ export interface ReelDetailResponse {
   metrics: {
     current_views: number;
     gained_views: number;
+    counted_views?: number;
+    below_minimum?: boolean;
+    views_needed_for_minimum?: number;
     velocity_24h: number;
     payout: number;
     payout_excluded_reason: string | null;
@@ -305,32 +394,49 @@ export interface CampaignItem {
   min_views_for_payout: number;
   max_payout_per_reel: number | null;
   count_mode: "POSTED" | "SINCE_SUBMISSION";
+  payout_mode: PayoutMode;
+  count_partial_thousands: boolean;
+  min_total_views: number | null;
+  budget_cap: number | null;
+  view_counting_mode: ViewCountingMode;
+  view_step: number | null;
+  view_tiers: ViewTierRule[];
   start_date: string;
   end_date: string | null;
   status: "active" | "paused" | "completed";
   currency: string;
   reel_count: number;
   gained_views: number;
+  counted_views?: number;
   current_views: number;
   total_payout: number;
 }
 
 export interface CampaignDetailResponse {
-  campaign: Omit<CampaignItem, "reel_count" | "gained_views" | "current_views" | "total_payout">;
+  campaign: Omit<CampaignItem, "reel_count" | "gained_views" | "counted_views" | "current_views" | "total_payout"> & {
+    settings_history?: CampaignSettingsHistoryItem[];
+  };
+  payout_summary: CampaignPayoutSummary;
   dashboard: DashboardResponse;
 }
 
 export interface PayoutRow {
   campaign_id: number;
   campaign_name: string;
+  payout_mode: PayoutMode;
+  view_counting_mode: ViewCountingMode;
+  window_label: string;
   currency: string;
-  clipper_id: number;
+  clipper_id: number | null;
   clipper_name: string;
   cpm_rate: number;
+  uses_custom_rate: boolean;
+  share_percent: number;
   reel_count: number;
   eligible_reels: number;
   excluded_reels: number;
   gained_views: number;
+  counted_views: number;
   verified_views: number;
   scraped_views: number;
   manual_views: number;
@@ -341,6 +447,7 @@ export interface PayoutReportResponse {
   window: { label: string };
   verified_only: boolean;
   rows: PayoutRow[];
+  campaign_summaries?: Record<string, CampaignPayoutSummary>;
 }
 
 export interface AppSettings {

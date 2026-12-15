@@ -483,7 +483,11 @@ export function ClippersScreen({
           <div className="glass-panel p-4">
             <div className="text-[11px] text-slate-400">Payout Owed</div>
             <div className="text-2xl font-semibold text-emerald-300 mt-1">
-              {detail.dashboard.currency} {detail.dashboard.kpis.payout_owed.toLocaleString()}
+              {detail.dashboard.currency}{" "}
+              {detail.dashboard.kpis.payout_owed.toLocaleString(undefined, {
+                minimumFractionDigits: 2,
+                maximumFractionDigits: 2,
+              })}
             </div>
           </div>
         </div>
@@ -827,7 +831,9 @@ export function ClippersScreen({
                   </div>
                   <div>
                     <div className="text-[10px] text-slate-400">Payout</div>
-                    <div className="font-semibold text-emerald-300">${cl.payout_owed.toLocaleString()}</div>
+                    <div className="font-semibold text-emerald-300">
+                      ${cl.payout_owed.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    </div>
                   </div>
                 </div>
               </div>

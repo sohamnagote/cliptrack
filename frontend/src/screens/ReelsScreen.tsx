@@ -387,7 +387,8 @@ export function ReelsScreen({
       "Owner",
       "Posted",
       "Current Views",
-      "Gained Views",
+      "Raw Views",
+      "Counted Views",
       "24h Velocity",
       "Status",
       "Fetch State",
@@ -405,6 +406,7 @@ export function ReelsScreen({
       r.posted_at ?? "",
       String(r.current_views),
       String(r.gained_views),
+      String(r.counted_views ?? r.gained_views),
       String(r.velocity_24h),
       r.status,
       r.fetch_state,
@@ -676,7 +678,13 @@ export function ReelsScreen({
                   <th className="py-3 px-3">Clipper</th>
                   <th className="py-3 px-3">Posted</th>
                   <th className="py-3 px-3 text-right">Current</th>
-                  <th className="py-3 px-3 text-right">Gained</th>
+                  <th className="py-3 px-3 text-right">Raw Views</th>
+                  <th
+                    className="py-3 px-3 text-right"
+                    title="Views counted for this window after campaign minimum & counting rule (Exact / Step / Tiers)"
+                  >
+                    Counted Views
+                  </th>
                   <th className="py-3 px-3 text-right">24h Vel</th>
                   <th className="py-3 px-3 w-20">Trend</th>
                   <th className="py-3 px-3">Progress & Status</th>
@@ -786,6 +794,25 @@ export function ReelsScreen({
                       </td>
                       <td className="py-3 px-3 text-right font-medium text-cyan-300">
                         +{r.gained_views.toLocaleString()}
+                      </td>
+                      <td
+                        className="py-3 px-3 text-right"
+                        title={
+                          r.view_counting_mode === "STEP"
+                            ? `Step ${r.view_step ?? ""} (min ${r.min_views_for_payout ?? 0}) — counted for this window`
+                            : r.view_counting_mode === "TIERS"
+                              ? `Custom tiers (min ${r.min_views_for_payout ?? 0}) — counted for this window`
+                              : `Exact (min ${r.min_views_for_payout ?? 0}) — counted for this window`
+                        }
+                      >
+                        <div className="font-medium text-emerald-300">
+                          {(r.counted_views ?? r.gained_views).toLocaleString()}
+                        </div>
+                        {r.below_minimum && (r.views_needed_for_minimum ?? 0) > 0 && (
+                          <div className="text-[10px] text-amber-300 mt-0.5">
+                            Below minimum, needs {(r.views_needed_for_minimum ?? 0).toLocaleString()} more
+                          </div>
+                        )}
                       </td>
                       <td className="py-3 px-3 text-right text-slate-300">
                         +{r.velocity_24h.toLocaleString()}
