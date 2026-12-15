@@ -2,11 +2,19 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Area, AreaChart, ResponsiveContainer } from "recharts";
 import {
   ArrowLeft,
+  BadgeCheck,
   CheckCircle2,
   Download,
+  ExternalLink,
+  Eye,
+  Film,
   Link2,
+  Lock,
   Pencil,
   Plus,
+  RefreshCw,
+  ShieldAlert,
+  ShieldCheck,
   Trash2,
   Users,
 } from "lucide-react";
@@ -22,14 +30,43 @@ import {
 interface ClippersScreenProps {
   rangeExpr: string;
   onChangeRange: (expr: string) => void;
+  initialSelectedClipperId?: number | null;
+  onClearInitialSelection?: () => void;
 }
 
-export function ClippersScreen({ rangeExpr, onChangeRange }: ClippersScreenProps) {
+function formatCompactCount(val: number | null | undefined): string {
+  if (val === null || val === undefined) return "—";
+  if (val >= 1_000_000) return `${(val / 1_000_000).toFixed(val >= 10_000_000 ? 0 : 1)}M`;
+  if (val >= 1_000) return `${(val / 1_000).toFixed(val >= 10_000 ? 0 : 1)}K`;
+  return val.toLocaleString();
+}
+
+function trustBadgeStyle(score: number): string {
+  if (score >= 80) return "bg-emerald-500/15 text-emerald-300 border-emerald-400/35";
+  if (score >= 55) return "bg-amber-500/15 text-amber-200 border-amber-400/35";
+  return "bg-rose-500/15 text-rose-300 border-rose-400/35";
+}
+
+function trustBarColor(status: string): string {
+  if (status === "good") return "bg-emerald-400";
+  if (status === "warn") return "bg-amber-400";
+  if (status === "risk") return "bg-rose-400";
+  return "bg-slate-400";
+}
+
+export function ClippersScreen({
+  rangeExpr,
+  onChangeRange,
+  initialSelectedClipperId = null,
+  onClearInitialSelection,
+}: ClippersScreenProps) {
   const [clippers, setClippers] = useState<ClipperItem[]>([]);
-  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [selectedId, setSelectedId] = useState<number | null>(initialSelectedClipperId);
   const [detail, setDetail] = useState<ClipperDetailResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [refreshingProfile, setRefreshingProfile] = useState(false);
+  const [profileNotice, setProfileNotice] = useState<string | null>(null);
 
   // Multi-select state
   const [selection, setSelection] = useState<SelectionState>({ selectedIds: [], anchorId: null });
@@ -189,11 +226,52 @@ export function ClippersScreen({ rangeExpr, onChangeRange }: ClippersScreenProps
     await loadList();
   };
 
+  const handleRefreshProfile = async (clipperId: number) => {
+    setRefreshingProfile(true);
+    setProfileNotice(null);
+    try {
+      const updated = await api.refreshClipperProfile(clipperId, rangeExpr);
+      setDetail(updated);
+      if (updated.profile_refresh_warnings && updated.profile_refresh_warnings.length > 0) {
+        setProfileNotice(`Profile synced with notices: ${updated.profile_refresh_warnings.join("; ")}`);
+      } else {
+        setProfileNotice("Instagram profile followers, posts & trust score refreshed.");
+      }
+      void loadList();
+    } catch (err) {
+      setProfileNotice(err instanceof Error ? err.message : "Could not refresh Instagram profile.");
+    } finally {
+      setRefreshingProfile(false);
+    }
+  };
+
   const exportCsv = () => {
-    const header = ["Clipper", "Handles", "Custom CPM", "Reels", "Gained Views", "Current Views", "Payout Owed"];
+    const header = [
+      "Clipper",
+      "Handles",
+      "Followers",
+      "Following",
+      "Posts",
+      "Trust Score",
+      "Trust Grade",
+      "Engagement Rate",
+      "Custom CPM",
+      "Reels",
+      "Gained Views",
+      "Current Views",
+      "Payout Owed",
+    ];
     const rows = clippers.map((c) => [
       `"${c.display_name.replace(/"/g, '""')}"`,
       `"${c.accounts.map((a) => "@" + a.instagram_username).join(" ")}"`,
+      c.profile?.followers_count ?? "",
+      c.profile?.following_count ?? "",
+      c.profile?.posts_count ?? "",
+      c.trust?.score ?? "",
+      `"${c.trust?.grade ?? ""}"`,
+      c.trust?.engagement_rate !== null && c.trust?.engagement_rate !== undefined
+        ? `${(c.trust.engagement_rate * 100).toFixed(2)}%`
+        : "",
       c.custom_cpm_rate ?? "",
       c.reel_count,
       c.gained_views,
@@ -207,14 +285,21 @@ export function ClippersScreen({ rangeExpr, onChangeRange }: ClippersScreenProps
   };
 
   if (selectedId !== null && detail) {
+    const prof = detail.profile;
+    const trust = detail.trust;
+    const primaryHandle = prof.primary_handle ?? detail.accounts[0]?.instagram_username ?? null;
+    const igUrl = primaryHandle ? `https://www.instagram.com/${primaryHandle}/` : null;
+
     return (
-      <div className="space-y-5">
+      <div className="space-y-5 pb-12">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <button
             type="button"
             onClick={() => {
               setSelectedId(null);
+              onClearInitialSelection?.();
               setOauthMsg(null);
+              setProfileNotice(null);
             }}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs bg-white/5 hover:bg-white/10 text-slate-200 border border-white/10"
           >
@@ -224,24 +309,84 @@ export function ClippersScreen({ rangeExpr, onChangeRange }: ClippersScreenProps
           <TimeRangeBar value={rangeExpr} onChange={onChangeRange} />
         </div>
 
-        <div className="glass-panel p-5 flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <h2 className="text-lg font-semibold text-white">{detail.display_name}</h2>
-            <p className="text-xs text-slate-400 mt-0.5">
-              Handles:{" "}
-              {detail.accounts.length > 0
-                ? detail.accounts.map((a) => `@${a.instagram_username}`).join(", ")
-                : "None linked"}
-              {detail.custom_cpm_rate !== null ? ` · Custom CPM: ${detail.custom_cpm_rate}` : ""}
-            </p>
+        {/* Profile Header Card */}
+        <div className="glass-panel p-5 flex flex-wrap items-start justify-between gap-4">
+          <div className="flex items-start gap-4 min-w-0">
+            {prof.profile_pic_url ? (
+              <img
+                src={prof.profile_pic_url}
+                alt={detail.display_name}
+                className="w-16 h-16 rounded-2xl object-cover border border-white/15 bg-white/10 shrink-0"
+              />
+            ) : (
+              <div className="w-16 h-16 rounded-2xl bg-cyan-400/15 border border-cyan-400/35 flex items-center justify-center text-xl font-bold text-cyan-200 shrink-0">
+                {detail.display_name.slice(0, 2).toUpperCase()}
+              </div>
+            )}
+            <div className="min-w-0 space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-lg font-semibold text-white">{detail.display_name}</h2>
+                {prof.is_verified && (
+                  <span title="Verified on Instagram" className="text-cyan-400">
+                    <BadgeCheck className="w-4 h-4" />
+                  </span>
+                )}
+                {prof.is_private && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] bg-white/10 text-slate-300 border border-white/15">
+                    <Lock className="w-3 h-3" /> Private
+                  </span>
+                )}
+                <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold border tabular-nums ${trustBadgeStyle(trust.score)}`}>
+                  {trust.score >= 55 ? <ShieldCheck className="w-3.5 h-3.5" /> : <ShieldAlert className="w-3.5 h-3.5" />}
+                  {trust.score}/100 · {trust.grade}
+                </span>
+              </div>
+              <p className="text-xs text-slate-400">
+                {prof.full_name && prof.full_name.toLowerCase() !== detail.display_name.toLowerCase()
+                  ? `${prof.full_name} · `
+                  : ""}
+                {detail.accounts.length > 0
+                  ? detail.accounts.map((a) => `@${a.instagram_username}`).join(", ")
+                  : "No Instagram handles linked"}
+                {detail.custom_cpm_rate !== null ? ` · Custom CPM: ${detail.custom_cpm_rate}` : ""}
+              </p>
+              {prof.biography && (
+                <p className="text-xs text-slate-300 max-w-2xl leading-relaxed">{prof.biography}</p>
+              )}
+              <div className="text-[11px] text-slate-500">
+                {prof.profile_fetched_at
+                  ? `IG profile synced ${new Date(prof.profile_fetched_at).toLocaleString()}`
+                  : "Instagram followers & posts not synced yet — click Refresh Profile."}
+              </div>
+            </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={refreshingProfile || detail.accounts.length === 0}
+              onClick={() => void handleRefreshProfile(detail.id)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-cyan-400/15 hover:bg-cyan-400/25 disabled:opacity-50 text-cyan-100 border border-cyan-400/35"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${refreshingProfile ? "animate-spin" : ""}`} />
+              {refreshingProfile ? "Syncing Profile..." : "Refresh Profile"}
+            </button>
+            {igUrl && (
+              <a
+                href={igUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs bg-white/5 hover:bg-white/10 text-slate-200 border border-white/10"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                Open Instagram
+              </a>
+            )}
             {detail.graph_status.connected && !detail.graph_status.reconnect_needed ? (
               <div className="flex items-center gap-2">
                 <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs bg-emerald-500/15 text-emerald-300 border border-emerald-400/35">
                   <CheckCircle2 className="w-3.5 h-3.5" />
-                  Graph Connected (@{detail.graph_status.username ?? "verified"})
+                  Graph (@{detail.graph_status.username ?? "verified"})
                 </span>
                 <button
                   type="button"
@@ -256,28 +401,69 @@ export function ClippersScreen({ rangeExpr, onChangeRange }: ClippersScreenProps
                 type="button"
                 onClick={() => void handleConnectInstagram(detail.id)}
                 disabled={oauthWaiting}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-medium bg-cyan-400/20 hover:bg-cyan-400/30 text-cyan-100 border border-cyan-400/40"
+                className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs font-medium bg-white/5 hover:bg-white/10 text-slate-200 border border-white/10"
               >
-                <Link2 className="w-4 h-4" />
+                <Link2 className="w-3.5 h-3.5" />
                 {detail.graph_status.reconnect_needed
-                  ? "Reconnect Instagram"
+                  ? "Reconnect Graph"
                   : oauthWaiting
-                    ? "Waiting for authorization..."
-                    : "Connect Instagram (Graph API)"}
+                    ? "Authorizing..."
+                    : "Connect Graph"}
               </button>
             )}
           </div>
         </div>
 
-        {oauthMsg && (
+        {(oauthMsg || profileNotice) && (
           <div className="px-4 py-2.5 rounded-2xl bg-cyan-400/10 border border-cyan-400/30 text-xs text-cyan-100">
-            {oauthMsg}
+            {profileNotice ?? oauthMsg}
           </div>
         )}
 
+        {/* Instagram Profile Stats & Trust KPIs */}
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 tabular-nums">
+          <div className="glass-panel p-4">
+            <div className="text-[11px] text-slate-400">Followers</div>
+            <div className="text-xl font-semibold text-white mt-1" title={prof.followers_count?.toLocaleString() ?? undefined}>
+              {formatCompactCount(prof.followers_count)}
+            </div>
+          </div>
+          <div className="glass-panel p-4">
+            <div className="text-[11px] text-slate-400">Following</div>
+            <div className="text-xl font-semibold text-white mt-1">
+              {formatCompactCount(prof.following_count)}
+            </div>
+          </div>
+          <div className="glass-panel p-4">
+            <div className="text-[11px] text-slate-400">IG Posts</div>
+            <div className="text-xl font-semibold text-white mt-1">
+              {formatCompactCount(prof.posts_count)}
+            </div>
+          </div>
+          <div className="glass-panel p-4">
+            <div className="text-[11px] text-slate-400">Trust Score</div>
+            <div className={`text-xl font-semibold mt-1 ${trust.score >= 80 ? "text-emerald-300" : trust.score >= 55 ? "text-amber-300" : "text-rose-300"}`}>
+              {trust.score}/100
+            </div>
+          </div>
+          <div className="glass-panel p-4">
+            <div className="text-[11px] text-slate-400">Engagement</div>
+            <div className="text-xl font-semibold text-cyan-300 mt-1">
+              {trust.engagement_rate !== null ? `${(trust.engagement_rate * 100).toFixed(2)}%` : "—"}
+            </div>
+          </div>
+          <div className="glass-panel p-4">
+            <div className="text-[11px] text-slate-400">Avg Views / Post</div>
+            <div className="text-xl font-semibold text-white mt-1">
+              {trust.avg_views_per_reel > 0 ? formatCompactCount(Math.round(trust.avg_views_per_reel)) : "—"}
+            </div>
+          </div>
+        </div>
+
+        {/* Campaign Performance KPIs */}
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4 tabular-nums">
           <div className="glass-panel p-4">
-            <div className="text-[11px] text-slate-400">Gained Views</div>
+            <div className="text-[11px] text-slate-400">Gained Views ({rangeExpr})</div>
             <div className="text-2xl font-semibold text-cyan-300 mt-1">
               +{detail.dashboard.kpis.views_gained.toLocaleString()}
             </div>
@@ -289,7 +475,7 @@ export function ClippersScreen({ rangeExpr, onChangeRange }: ClippersScreenProps
             </div>
           </div>
           <div className="glass-panel p-4">
-            <div className="text-[11px] text-slate-400">Tracked Reels</div>
+            <div className="text-[11px] text-slate-400">Tracked Posts</div>
             <div className="text-2xl font-semibold text-white mt-1">
               {detail.dashboard.kpis.total_reels}
             </div>
@@ -302,21 +488,131 @@ export function ClippersScreen({ rangeExpr, onChangeRange }: ClippersScreenProps
           </div>
         </div>
 
-        <div className="glass-panel p-5">
-          <h3 className="text-sm font-semibold text-white mb-3">Daily Gained Views</h3>
-          <div className="h-56">
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={detail.dashboard.daily_series}>
-                <defs>
-                  <linearGradient id="clipperGrad" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#22D3EE" stopOpacity={0.45} />
-                    <stop offset="95%" stopColor="#22D3EE" stopOpacity={0.02} />
-                  </linearGradient>
-                </defs>
-                <Area type="monotone" dataKey="gained_views" stroke="#22D3EE" fill="url(#clipperGrad)" strokeWidth={2} />
-              </AreaChart>
-            </ResponsiveContainer>
+        {/* Trust Breakdown + Daily Chart */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <div className="glass-panel p-5 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold text-white">Trust Score Breakdown</h3>
+                <p className="text-xs text-slate-400 mt-0.5">{trust.summary}</p>
+              </div>
+              <span className={`px-2.5 py-1 rounded-full text-xs font-semibold border tabular-nums ${trustBadgeStyle(trust.score)}`}>
+                {trust.score}/100
+              </span>
+            </div>
+            <div className="space-y-3">
+              {trust.breakdown.map((b) => (
+                <div key={b.label} className="space-y-1">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-medium text-slate-200">{b.label}</span>
+                    <span className="tabular-nums text-slate-300">
+                      {b.score}/{b.max_score}
+                    </span>
+                  </div>
+                  <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
+                    <div
+                      className={`h-full rounded-full transition-all duration-300 ${trustBarColor(b.status)}`}
+                      style={{ width: `${Math.round((b.score / Math.max(1, b.max_score)) * 100)}%` }}
+                    />
+                  </div>
+                  <div className="text-[11px] text-slate-400">{b.detail}</div>
+                </div>
+              ))}
+            </div>
           </div>
+
+          <div className="glass-panel p-5">
+            <h3 className="text-sm font-semibold text-white mb-3">Daily Gained Views</h3>
+            <div className="h-56">
+              <ResponsiveContainer width="100%" height="100%">
+                <AreaChart data={detail.dashboard.daily_series}>
+                  <defs>
+                    <linearGradient id="clipperGrad" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="5%" stopColor="#22D3EE" stopOpacity={0.45} />
+                      <stop offset="95%" stopColor="#22D3EE" stopOpacity={0.02} />
+                    </linearGradient>
+                  </defs>
+                  <Area type="monotone" dataKey="gained_views" stroke="#22D3EE" fill="url(#clipperGrad)" strokeWidth={2} />
+                </AreaChart>
+              </ResponsiveContainer>
+            </div>
+          </div>
+        </div>
+
+        {/* Tracked Posts / Reels List */}
+        <div className="glass-panel overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-white/10 flex items-center justify-between">
+            <h3 className="text-sm font-semibold text-white">Tracked Posts & Reels ({detail.reels.length})</h3>
+            <span className="text-xs text-slate-400">Sorted by views gained</span>
+          </div>
+          {detail.reels.length === 0 ? (
+            <div className="p-8 text-center text-xs text-slate-400">No tracked posts attributed to this clipper yet.</div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="text-slate-400 border-b border-white/10 bg-white/[0.02]">
+                  <tr>
+                    <th className="py-2.5 px-4">Post</th>
+                    <th className="py-2.5 px-3">Campaign</th>
+                    <th className="py-2.5 px-3 text-right">Views</th>
+                    <th className="py-2.5 px-3 text-right">Gained</th>
+                    <th className="py-2.5 px-3 text-right">Likes / Comments</th>
+                    <th className="py-2.5 px-3 text-right">Eng %</th>
+                    <th className="py-2.5 px-3">Trust</th>
+                    <th className="py-2.5 px-4 text-right">Link</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-white/5 tabular-nums">
+                  {detail.reels.map((r) => (
+                    <tr key={r.id} className="hover:bg-white/[0.04]">
+                      <td className="py-2.5 px-4">
+                        <div className="flex items-center gap-2.5 min-w-[180px]">
+                          {r.thumbnail_url ? (
+                            <img src={r.thumbnail_url} alt={r.shortcode} className="w-8 h-10 rounded-lg object-cover bg-white/10 shrink-0" />
+                          ) : (
+                            <div className="w-8 h-10 rounded-lg bg-white/10 flex items-center justify-center shrink-0">
+                              <Film className="w-3.5 h-3.5 text-slate-400" />
+                            </div>
+                          )}
+                          <div className="min-w-0">
+                            <div className="font-medium text-white truncate">{r.shortcode}</div>
+                            <div className="text-[11px] text-slate-400 truncate max-w-[220px]">
+                              {r.caption ?? (r.posted_at ? new Date(r.posted_at).toLocaleDateString() : "Tracked post")}
+                            </div>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-3 text-slate-300">{r.campaign_name}</td>
+                      <td className="py-2.5 px-3 text-right font-medium text-white">{r.current_views.toLocaleString()}</td>
+                      <td className="py-2.5 px-3 text-right font-medium text-cyan-300">+{r.gained_views.toLocaleString()}</td>
+                      <td className="py-2.5 px-3 text-right text-slate-300">
+                        {r.likes !== null ? r.likes.toLocaleString() : "—"} / {r.comments !== null ? r.comments.toLocaleString() : "—"}
+                      </td>
+                      <td className="py-2.5 px-3 text-right text-slate-300">
+                        {r.engagement_rate !== null ? `${(r.engagement_rate * 100).toFixed(2)}%` : "—"}
+                      </td>
+                      <td className="py-2.5 px-3">
+                        <span className={`inline-flex px-2 py-0.5 rounded-full text-[10px] font-semibold border ${trustBadgeStyle(r.trust_score)}`}>
+                          {r.trust_score} · {r.trust_grade}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-4 text-right">
+                        <a
+                          href={r.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          title="Open on Instagram"
+                          className="inline-flex p-1.5 rounded-lg bg-white/5 hover:bg-white/15 text-cyan-300"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </a>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       </div>
     );
@@ -431,23 +727,51 @@ export function ClippersScreen({ rangeExpr, onChangeRange }: ClippersScreenProps
                         className="accent-cyan-400 rounded cursor-pointer"
                       />
                     </div>
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
-                        <h3 className="text-sm font-semibold text-white truncate">{cl.display_name}</h3>
-                        {cl.auto_created && (
-                          <span className="px-1.5 py-0.2 rounded-full text-[9px] bg-cyan-400/15 text-cyan-200 border border-cyan-400/30">
-                            Auto
-                          </span>
-                        )}
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      {cl.profile?.profile_pic_url ? (
+                        <img
+                          src={cl.profile.profile_pic_url}
+                          alt={cl.display_name}
+                          className="w-9 h-9 rounded-xl object-cover border border-white/15 bg-white/10 shrink-0"
+                        />
+                      ) : (
+                        <div className="w-9 h-9 rounded-xl bg-cyan-400/15 border border-cyan-400/30 flex items-center justify-center text-xs font-bold text-cyan-200 shrink-0">
+                          {cl.display_name.slice(0, 2).toUpperCase()}
+                        </div>
+                      )}
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <h3 className="text-sm font-semibold text-white truncate">{cl.display_name}</h3>
+                          {cl.profile?.is_verified && <BadgeCheck className="w-3.5 h-3.5 text-cyan-400 shrink-0" />}
+                          {cl.auto_created && (
+                            <span className="px-1.5 py-0.2 rounded-full text-[9px] bg-cyan-400/15 text-cyan-200 border border-cyan-400/30 shrink-0">
+                              Auto
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-slate-400 mt-0.5 truncate">
+                          {cl.accounts.length > 0
+                            ? cl.accounts.map((a) => `@${a.instagram_username}`).join(", ")
+                            : "No Instagram handles"}
+                        </p>
                       </div>
-                      <p className="text-xs text-slate-400 mt-0.5 truncate">
-                        {cl.accounts.length > 0
-                          ? cl.accounts.map((a) => `@${a.instagram_username}`).join(", ")
-                          : "No Instagram handles"}
-                      </p>
                     </div>
                   </div>
                   <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
+                    <span
+                      title={cl.trust?.summary}
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border tabular-nums ${trustBadgeStyle(cl.trust?.score ?? 0)}`}
+                    >
+                      {cl.trust?.score ?? "—"} Trust
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedId(cl.id)}
+                      title="View Profile & Trust Score"
+                      className="p-1.5 rounded-lg hover:bg-white/10 text-cyan-300"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                    </button>
                     <button
                       type="button"
                       onClick={() => openEdit(cl)}
@@ -466,6 +790,22 @@ export function ClippersScreen({ rangeExpr, onChangeRange }: ClippersScreenProps
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
                   </div>
+                </div>
+
+                <div className="flex items-center gap-4 text-[11px] text-slate-300 tabular-nums">
+                  <span>
+                    <strong className="text-white">{formatCompactCount(cl.profile?.followers_count)}</strong>{" "}
+                    <span className="text-slate-400">followers</span>
+                  </span>
+                  <span>
+                    <strong className="text-white">{formatCompactCount(cl.profile?.posts_count)}</strong>{" "}
+                    <span className="text-slate-400">posts</span>
+                  </span>
+                  <span className="text-slate-400 ml-auto">
+                    {cl.trust?.engagement_rate !== null && cl.trust?.engagement_rate !== undefined
+                      ? `${(cl.trust.engagement_rate * 100).toFixed(1)}% eng`
+                      : "—"}
+                  </span>
                 </div>
 
                 <div className="h-14 w-full">

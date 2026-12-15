@@ -12,7 +12,12 @@ import httpx
 
 from cliptrack.core.urls import normalize_instagram_url
 from cliptrack.models import ConfidenceLevel
-from cliptrack.providers.base import ProviderError, ProviderErrorCode, ReelFetchResult
+from cliptrack.providers.base import (
+    ProfileFetchResult,
+    ProviderError,
+    ProviderErrorCode,
+    ReelFetchResult,
+)
 from cliptrack.secrets_store import (
     KEY_META_APP_ID,
     KEY_META_APP_SECRET,
@@ -395,3 +400,49 @@ class GraphApiProvider:
             provider=self.name,
             retryable=False,
         )
+
+    async def fetch_profile_for_clipper(self, clipper_id: int) -> ProfileFetchResult:
+        """Fetch official profile metadata for a Graph-connected clipper via /me."""
+        token = await self.ensure_fresh_token(clipper_id)
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            resp = await client.get(
+                f"{IG_GRAPH_BASE}/{IG_GRAPH_VERSION}/me",
+                params={
+                    "fields": "id,user_id,username,name,profile_picture_url,followers_count,follows_count,media_count,biography",
+                    "access_token": token,
+                },
+            )
+            if resp.status_code in (401, 403):
+                raise ProviderError(
+                    ProviderErrorCode.AUTH_FAILED,
+                    f"Instagram Graph auth error ({resp.status_code}). Reconnect needed.",
+                    provider=self.name,
+                    retryable=False,
+                )
+            if resp.status_code == 429:
+                raise ProviderError(
+                    ProviderErrorCode.RATE_LIMITED,
+                    "Instagram Graph API rate limit reached.",
+                    provider=self.name,
+                )
+            if resp.status_code >= 400:
+                raise ProviderError(
+                    ProviderErrorCode.PROVIDER_DOWN,
+                    f"Instagram Graph profile fetch failed ({resp.status_code}): {resp.text[:200]}",
+                    provider=self.name,
+                )
+            d = resp.json()
+            uname = str(d.get("username") or "").strip().lstrip("@").lower()
+            oid = str(d.get("user_id") or d.get("id") or "") or None
+            return ProfileFetchResult(
+                username=uname,
+                owner_id=oid,
+                full_name=d.get("name") or None,
+                biography=d.get("biography") or None,
+                profile_pic_url=d.get("profile_picture_url") or None,
+                followers_count=int(d["followers_count"]) if d.get("followers_count") is not None else None,
+                following_count=int(d["follows_count"]) if d.get("follows_count") is not None else None,
+                posts_count=int(d["media_count"]) if d.get("media_count") is not None else None,
+                fetched_at=datetime.now(UTC),
+                source_provider=self.name,
+            )

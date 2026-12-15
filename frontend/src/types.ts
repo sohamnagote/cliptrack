@@ -195,6 +195,67 @@ export interface ClipperAccount {
   instagram_username: string;
   owner_id?: string | null;
   graph_connected: boolean;
+  full_name?: string | null;
+  biography?: string | null;
+  profile_pic_url?: string | null;
+  followers_count?: number | null;
+  following_count?: number | null;
+  posts_count?: number | null;
+  is_verified?: boolean;
+  is_private?: boolean;
+  profile_fetched_at?: string | null;
+}
+
+export interface ClipperProfileSummary {
+  primary_handle: string | null;
+  full_name: string | null;
+  biography: string | null;
+  profile_pic_url: string | null;
+  followers_count: number | null;
+  following_count: number | null;
+  posts_count: number | null;
+  is_verified: boolean;
+  is_private: boolean;
+  profile_fetched_at: string | null;
+}
+
+export interface TrustBreakdownItem {
+  label: string;
+  score: number;
+  max_score: number;
+  status: "good" | "warn" | "risk" | "neutral";
+  detail: string;
+}
+
+export interface ClipperTrustReport {
+  score: number;
+  grade: "High Trust" | "Moderate" | "Low Trust" | string;
+  summary: string;
+  engagement_rate: number | null;
+  avg_views_per_reel: number;
+  breakdown: TrustBreakdownItem[];
+}
+
+export interface ClipperReelRow {
+  id: number;
+  shortcode: string;
+  url: string;
+  campaign_id: number;
+  campaign_name: string;
+  owner_username: string | null;
+  caption: string | null;
+  thumbnail_url: string | null;
+  posted_at: string | null;
+  status: string;
+  current_views: number;
+  gained_views: number;
+  velocity_24h: number;
+  likes: number | null;
+  comments: number | null;
+  engagement_rate: number | null;
+  trust_score: number;
+  trust_grade: string;
+  flags: ReelFlag[];
 }
 
 export interface GraphTokenStatus {
@@ -213,6 +274,8 @@ export interface ClipperItem {
   auto_created?: boolean;
   created_at: string | null;
   accounts: ClipperAccount[];
+  profile: ClipperProfileSummary;
+  trust: ClipperTrustReport;
   graph_status: GraphTokenStatus;
   reel_count: number;
   gained_views: number;
@@ -227,6 +290,10 @@ export interface ClipperDetailResponse {
   notes: string;
   custom_cpm_rate: number | null;
   accounts: ClipperAccount[];
+  profile: ClipperProfileSummary;
+  trust: ClipperTrustReport;
+  reels: ClipperReelRow[];
+  profile_refresh_warnings?: string[];
   graph_status: GraphTokenStatus;
   dashboard: DashboardResponse;
 }

@@ -29,6 +29,7 @@ interface ReelsScreenProps {
   rangeExpr: string;
   onChangeRange: (expr: string) => void;
   initialNeedsManualOnly?: boolean;
+  onOpenClipperProfile?: (clipperId: number) => void;
 }
 
 interface PasteSummary {
@@ -112,6 +113,7 @@ export function ReelsScreen({
   rangeExpr,
   onChangeRange,
   initialNeedsManualOnly = false,
+  onOpenClipperProfile,
 }: ReelsScreenProps) {
   const [reels, setReels] = useState<ReelListItem[]>([]);
   const [campaigns, setCampaigns] = useState<CampaignItem[]>([]);
@@ -760,6 +762,18 @@ export function ReelsScreen({
                           <span className="px-2 py-0.5 rounded-full text-[10px] bg-amber-500/15 text-amber-200 border border-amber-400/30">
                             Unassigned
                           </span>
+                        ) : onOpenClipperProfile ? (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onOpenClipperProfile(r.clipper_id as number);
+                            }}
+                            title="View clipper profile, followers & trust score"
+                            className="text-slate-200 hover:text-cyan-300 hover:underline transition-colors text-left"
+                          >
+                            {r.clipper_name}
+                          </button>
                         ) : (
                           <span className="text-slate-200">{r.clipper_name}</span>
                         )}

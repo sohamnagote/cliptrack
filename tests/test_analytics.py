@@ -5,16 +5,19 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from cliptrack.core.analytics import (
+    ReelCalcInput,
     SnapshotPoint,
     calculate_payout,
     check_ownership_match,
+    compute_clipper_trust_score,
+    compute_reel_trust_score,
     detect_fraud_spike,
     detect_ratio_outlier,
     detect_view_drop_anomaly,
     gained_views_in_window,
     views_at,
 )
-from cliptrack.models import CountMode
+from cliptrack.models import ConfidenceLevel, CountMode
 
 
 def _dt(day: int, hour: int = 0) -> datetime:
@@ -110,3 +113,106 @@ def test_ownership_and_fraud_hints() -> None:
     # Ratio outlier: campaign median ~25 views per like; reel has 50,000 views / 10 likes = 5,000:1
     assert detect_ratio_outlier(50_000, 10, [20.0, 25.0, 30.0, 22.0]) is not None
     assert detect_ratio_outlier(5_000, 200, [20.0, 25.0, 30.0, 22.0]) is None
+
+
+def test_clipper_and_reel_trust_scores() -> None:
+    clean_rc = ReelCalcInput(
+        reel_id=1,
+        shortcode="ABC123",
+        clipper_id=1,
+        clipper_name="GoodClipper",
+        campaign_id=1,
+        campaign_name="Launch",
+        cpm_rate=2.0,
+        min_views_for_payout=0,
+        max_payout_per_reel=None,
+        count_mode=CountMode.POSTED.value,
+        posted_at=_dt(1, 0),
+        submitted_at=_dt(1, 1),
+        status="active",
+        owner_username="goodclipper",
+        owner_approved=True,
+        has_unresolved_owner_mismatch=False,
+        snapshots=(
+            SnapshotPoint(
+                captured_at=_dt(2, 0),
+                views=10_000,
+                likes=450,
+                comments=25,
+                confidence=ConfidenceLevel.VERIFIED.value,
+            ),
+        ),
+    )
+    high = compute_clipper_trust_score(
+        reel_inputs=[clean_rc],
+        unresolved_flag_types=[],
+        followers_count=25_000,
+        posts_count=42,
+        is_private=False,
+        is_verified=False,
+        graph_connected=True,
+        has_owner_id=True,
+    )
+    assert high.score >= 85
+    assert high.grade == "High Trust"
+    assert len(high.breakdown) == 4
+    assert high.engagement_rate is not None and high.engagement_rate > 0.04
+
+    risky_rc = ReelCalcInput(
+        reel_id=2,
+        shortcode="BAD999",
+        clipper_id=2,
+        clipper_name="RiskyClipper",
+        campaign_id=1,
+        campaign_name="Launch",
+        cpm_rate=2.0,
+        min_views_for_payout=0,
+        max_payout_per_reel=None,
+        count_mode=CountMode.POSTED.value,
+        posted_at=_dt(1, 0),
+        submitted_at=_dt(1, 1),
+        status="flagged",
+        owner_username="other_user",
+        owner_approved=False,
+        has_unresolved_owner_mismatch=True,
+        snapshots=(
+            SnapshotPoint(
+                captured_at=_dt(2, 0),
+                views=200_000,
+                likes=10,
+                comments=0,
+                confidence=ConfidenceLevel.SCRAPED.value,
+            ),
+        ),
+    )
+    low = compute_clipper_trust_score(
+        reel_inputs=[risky_rc],
+        unresolved_flag_types=["OWNER_MISMATCH", "FRAUD_SPIKE", "FRAUD_RATIO_OUTLIER"],
+        followers_count=15,
+        posts_count=1,
+        is_private=False,
+    )
+    assert low.score < 55
+    assert low.grade == "Low Trust"
+
+    r_high_score, r_high_grade = compute_reel_trust_score(
+        current_views=10_000,
+        likes=300,
+        comments=15,
+        unresolved_flag_types=[],
+        owner_verified=True,
+        confidence=ConfidenceLevel.VERIFIED.value,
+    )
+    assert r_high_score >= 90
+    assert r_high_grade == "High Trust"
+
+    r_low_score, r_low_grade = compute_reel_trust_score(
+        current_views=100_000,
+        likes=5,
+        comments=0,
+        unresolved_flag_types=["FRAUD_SPIKE", "OWNER_MISMATCH"],
+        owner_verified=False,
+        confidence=ConfidenceLevel.SCRAPED.value,
+    )
+    assert r_low_score < 50
+    assert r_low_grade == "Low Trust"

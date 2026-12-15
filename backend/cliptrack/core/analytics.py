@@ -441,3 +441,228 @@ def generate_plain_insights(
         insights.append("Tracking is active. New snapshots will highlight velocity leaders and trends.")
 
     return insights
+
+
+@dataclass(frozen=True, slots=True)
+class TrustBreakdownItem:
+    """One scoring pillar in the deterministic clipper trust score."""
+
+    label: str
+    score: int
+    max_score: int
+    status: str  # "good" | "warn" | "risk" | "neutral"
+    detail: str
+
+
+@dataclass(frozen=True, slots=True)
+class ClipperTrustReport:
+    """Deterministic trust & authenticity assessment for a clipper and their posts."""
+
+    score: int
+    grade: str  # "High Trust" | "Moderate" | "Low Trust"
+    summary: str
+    breakdown: list[TrustBreakdownItem]
+    engagement_rate: float | None
+    avg_views_per_reel: float
+
+
+def compute_reel_trust_score(
+    *,
+    current_views: int,
+    likes: int | None,
+    comments: int | None,
+    unresolved_flag_types: Sequence[str],
+    owner_verified: bool,
+    confidence: str,
+) -> tuple[int, str]:
+    """Return a deterministic 0-100 trust score and label for a single post/reel."""
+    score = 75
+    if owner_verified:
+        score += 10
+    if confidence == ConfidenceLevel.VERIFIED.value:
+        score += 10
+
+    if current_views > 0 and (likes is not None or comments is not None):
+        eng = ((likes or 0) + (comments or 0)) / current_views
+        if eng >= 0.01:
+            score += 5
+        elif eng < 0.001 and current_views >= 1000:
+            score -= 15
+
+    penalties = {
+        "FRAUD_SPIKE": 30,
+        "FRAUD_RATIO_OUTLIER": 25,
+        "OWNER_MISMATCH": 25,
+        "CROSS_CHECK_DIVERGENCE": 20,
+        "OWNER_CHANGED": 15,
+        "DUPLICATE": 15,
+        "VIEW_DROP": 10,
+    }
+    for ftype in unresolved_flag_types:
+        score -= penalties.get(ftype, 10)
+
+    clamped = max(0, min(100, score))
+    if clamped >= 80:
+        grade = "High Trust"
+    elif clamped >= 55:
+        grade = "Moderate"
+    else:
+        grade = "Low Trust"
+    return clamped, grade
+
+
+def compute_clipper_trust_score(
+    *,
+    reel_inputs: Sequence[ReelCalcInput],
+    unresolved_flag_types: Sequence[str],
+    followers_count: int | None = None,
+    posts_count: int | None = None,
+    is_private: bool = False,
+    is_verified: bool = False,
+    graph_connected: bool = False,
+    has_owner_id: bool = False,
+) -> ClipperTrustReport:
+    """Compute a transparent 0-100 trust score across 4 25-point pillars."""
+    # 1) Ownership & Verification (0-25)
+    ownership_flags = sum(1 for ft in unresolved_flag_types if ft in ("OWNER_MISMATCH", "OWNER_CHANGED"))
+    own_score = max(0, 20 - ownership_flags * 10)
+    if graph_connected:
+        own_score += 5
+        own_detail = "Official Instagram Graph connection + clean handle ownership."
+    elif is_verified or has_owner_id:
+        own_score += 4
+        own_detail = (
+            "Verified numeric IG owner ID linked cleanly to submitted reels."
+            if ownership_flags == 0
+            else f"{ownership_flags} unresolved ownership mismatch flag(s) detected."
+        )
+    else:
+        own_detail = (
+            "All tracked reels match registered handles cleanly."
+            if ownership_flags == 0
+            else f"{ownership_flags} unresolved ownership mismatch flag(s) detected."
+        )
+    own_score = min(25, own_score)
+    own_status = "good" if own_score >= 20 else ("warn" if own_score >= 12 else "risk")
+
+    # 2) Engagement Health (0-25)
+    eng_rates: list[float] = []
+    view_counts: list[int] = []
+    for rc in reel_inputs:
+        snaps = _sorted_snapshots(rc.snapshots)
+        if not snaps:
+            continue
+        latest = snaps[-1]
+        max_v = max(s.views for s in snaps)
+        view_counts.append(max_v)
+        if max_v > 0 and (latest.likes is not None or latest.comments is not None):
+            eng_rates.append(((latest.likes or 0) + (latest.comments or 0)) / max_v)
+
+    avg_eng: float | None = statistics.mean(eng_rates) if eng_rates else None
+    avg_views = float(statistics.mean(view_counts)) if view_counts else 0.0
+
+    if avg_eng is None:
+        eng_score = 14
+        eng_status = "neutral"
+        eng_detail = "No likes/comments engagement ratio recorded yet."
+    elif avg_eng >= 0.02:
+        eng_score = 25
+        eng_status = "good"
+        eng_detail = f"Strong {avg_eng * 100:.2f}% avg engagement across {len(eng_rates)} reel(s)."
+    elif avg_eng >= 0.008:
+        eng_score = 22
+        eng_status = "good"
+        eng_detail = f"Healthy {avg_eng * 100:.2f}% avg engagement across {len(eng_rates)} reel(s)."
+    elif avg_eng >= 0.003:
+        eng_score = 16
+        eng_status = "warn"
+        eng_detail = f"Moderate {avg_eng * 100:.2f}% engagement (slightly below typical Reel averages)."
+    elif avg_eng >= 0.001:
+        eng_score = 10
+        eng_status = "warn"
+        eng_detail = f"Low {avg_eng * 100:.2f}% engagement relative to views."
+    else:
+        eng_score = 4
+        eng_status = "risk"
+        eng_detail = f"Very low {avg_eng * 100:.3f}% engagement — verify view authenticity."
+
+    # 3) Anomaly & Fraud Cleanliness (0-25)
+    anomaly_penalties = {
+        "FRAUD_SPIKE": 12,
+        "FRAUD_RATIO_OUTLIER": 12,
+        "CROSS_CHECK_DIVERGENCE": 8,
+        "VIEW_DROP": 5,
+        "DUPLICATE": 5,
+    }
+    anomaly_hits = [ft for ft in unresolved_flag_types if ft in anomaly_penalties]
+    anom_deduction = sum(anomaly_penalties[ft] for ft in anomaly_hits)
+    anom_score = max(0, 25 - anom_deduction)
+    if not anomaly_hits:
+        anom_status = "good"
+        anom_detail = "Zero unresolved spike, outlier, drop, or duplicate flags."
+    else:
+        anom_status = "warn" if anom_score >= 12 else "risk"
+        anom_detail = f"{len(anomaly_hits)} unresolved anomaly/fraud flag(s) lowering score."
+
+    # 4) Account & Consistency Maturity (0-25)
+    if followers_count is None and posts_count is None:
+        acct_score = 14 if len(reel_inputs) >= 3 else 12
+        acct_status = "neutral"
+        acct_detail = "Fetch Instagram profile (followers & posts) for full account verification."
+    else:
+        pts = 4 if not is_private else 1
+        posts = posts_count or 0
+        followers = followers_count or 0
+        if posts >= 15:
+            pts += 7
+        elif posts >= 5:
+            pts += 5
+        elif posts >= 1:
+            pts += 2
+
+        if followers >= 1000:
+            pts += 8
+        elif followers >= 200:
+            pts += 6
+        elif followers >= 50:
+            pts += 3
+        else:
+            pts += 1
+
+        # Views-to-follower sanity check
+        if followers > 0 and avg_views > followers * 50 and (avg_eng or 0.0) < 0.002:
+            pts += 1
+            acct_detail = (
+                f"{followers:,} followers, {posts:,} posts; avg views ({avg_views:,.0f}) far exceed follower base with low engagement."
+            )
+            acct_status = "warn"
+        else:
+            pts += 6
+            acct_status = "good" if pts >= 18 else ("warn" if pts >= 11 else "risk")
+            acct_detail = f"{followers:,} followers across {posts:,} public Instagram post(s)."
+        acct_score = min(25, pts)
+
+    total = max(0, min(100, own_score + eng_score + anom_score + acct_score))
+    if total >= 80:
+        grade = "High Trust"
+        summary = "Consistent ownership, clean analytics, and healthy engagement."
+    elif total >= 55:
+        grade = "Moderate"
+        summary = "Generally reliable; review flagged items or refresh IG profile metadata."
+    else:
+        grade = "Low Trust"
+        summary = "Multiple risk signals detected — inspect flags and engagement before payout."
+
+    return ClipperTrustReport(
+        score=total,
+        grade=grade,
+        summary=summary,
+        breakdown=[
+            TrustBreakdownItem("Ownership & Verification", own_score, 25, own_status, own_detail),
+            TrustBreakdownItem("Engagement Health", eng_score, 25, eng_status, eng_detail),
+            TrustBreakdownItem("Anomaly Cleanliness", anom_score, 25, anom_status, anom_detail),
+            TrustBreakdownItem("Account Maturity", acct_score, 25, acct_status, acct_detail),
+        ],
+        engagement_rate=avg_eng,
+        avg_views_per_reel=round(avg_views, 1),
+    )

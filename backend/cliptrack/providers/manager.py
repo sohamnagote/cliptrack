@@ -15,7 +15,12 @@ from cliptrack.core.queue import (
     RateLimitConfig,
     SlidingRateLimiter,
 )
-from cliptrack.providers.base import ProviderError, ProviderErrorCode, ReelFetchResult
+from cliptrack.providers.base import (
+    ProfileFetchResult,
+    ProviderError,
+    ProviderErrorCode,
+    ReelFetchResult,
+)
 from cliptrack.providers.graph_provider import GraphApiProvider
 from cliptrack.providers.manual_provider import ManualProvider
 from cliptrack.providers.session_provider import SessionProvider
@@ -318,4 +323,26 @@ class ProviderManager:
             result_b=res_b,
             diff_percent=round(diff_pct, 2),
             flagged=diff_pct > 5.0,
+        )
+
+    async def fetch_profile(
+        self,
+        username: str,
+        *,
+        graph_clipper_id: int | None = None,
+        owner_is_graph_connected: bool = False,
+    ) -> ProfileFetchResult:
+        """Fetch profile metadata for a clipper handle (Graph if connected, else Session HTTP)."""
+        if owner_is_graph_connected and graph_clipper_id is not None:
+            try:
+                res = await self.graph.fetch_profile_for_clipper(graph_clipper_id)
+                self.health["graph"].record_success()
+                return res
+            except ProviderError as exc:
+                logger.info("Graph profile fallback to public fetch for %s: %s", username, exc.message)
+
+        return await self.scrape_queue.run(
+            lambda: self.session.fetch_profile(username),
+            limiter=self.scrape_limiter,
+            max_attempts=1,
         )

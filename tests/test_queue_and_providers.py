@@ -20,9 +20,15 @@ from cliptrack.core.queue import (
 )
 from cliptrack.db import Database
 from cliptrack.models import Campaign, CountMode, FetchState, Reel, Setting
-from cliptrack.providers.base import ProviderError, ProviderErrorCode, ReelFetchResult
+from cliptrack.providers.base import (
+    ProfileFetchResult,
+    ProviderError,
+    ProviderErrorCode,
+    ReelFetchResult,
+)
 from cliptrack.providers.manager import ProviderManager
 from cliptrack.providers.manual_provider import ManualProvider
+from cliptrack.providers.session_provider import parse_compact_count, parse_ig_profile_html
 from cliptrack.scheduler import TrackingScheduler
 from cliptrack.services.migration_cleanup import run_cleanup_migration
 
@@ -274,3 +280,28 @@ def test_legacy_rate_defaults_upgraded_by_cleanup_migration(tmp_path: Path) -> N
         assert json.loads(sess.get(Setting, "max_delay_sec").value) == 2.0  # type: ignore[union-attr]
         assert json.loads(sess.get(Setting, "max_per_hour").value) == 150  # type: ignore[union-attr]
         assert json.loads(sess.get(Setting, "max_per_day").value) == 1500  # type: ignore[union-attr]
+
+
+def test_parse_ig_profile_html_and_compact_counts() -> None:
+    assert parse_compact_count("1,155") == 1155
+    assert parse_compact_count("12.4K") == 12400
+    assert parse_compact_count("1.5M") == 1500000
+    assert parse_compact_count("not-a-num") is None
+
+    sample_html = """
+    <html><head>
+      <meta property="og:image" content="https://cdn.example.com/pic.jpg" />
+      <meta property="og:title" content="Quickest Cut (&#064;quickestcut) &#x2022; Instagram photos and videos" />
+      <meta property="og:description" content="12.4K Followers, 410 Following, 85 Posts - See Instagram photos and videos from Quickest Cut (&#064;quickestcut)" />
+      <meta content="12.4K Followers, 410 Following, 85 Posts - Quickest Cut (&#064;quickestcut) on Instagram: &quot;Daily viral edits &amp; clips&quot;" name="description" />
+    </head></html>
+    """
+    prof = parse_ig_profile_html(sample_html, "@QuickestCut")
+    assert isinstance(prof, ProfileFetchResult)
+    assert prof.username == "quickestcut"
+    assert prof.full_name == "Quickest Cut"
+    assert prof.followers_count == 12400
+    assert prof.following_count == 410
+    assert prof.posts_count == 85
+    assert prof.biography == "Daily viral edits & clips"
+    assert prof.profile_pic_url == "https://cdn.example.com/pic.jpg"

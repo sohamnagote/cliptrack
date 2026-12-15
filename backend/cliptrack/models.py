@@ -134,6 +134,17 @@ class ClipperAccount(Base):
     owner_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     graph_connected: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     ig_user_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    full_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    biography: Mapped[str | None] = mapped_column(Text, nullable=True)
+    profile_pic_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    followers_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    following_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    posts_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    is_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    is_private: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    profile_fetched_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
     clipper: Mapped[Clipper] = relationship(back_populates="accounts")
 

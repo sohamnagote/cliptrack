@@ -34,7 +34,7 @@ from cliptrack.models import (
     Snapshot,
     SnapshotMetric,
 )
-from cliptrack.providers.base import ReelFetchResult
+from cliptrack.providers.base import ProfileFetchResult, ReelFetchResult
 
 logger = logging.getLogger(__name__)
 
@@ -597,3 +597,24 @@ def compute_due_reels(session: Session, settings: dict[str, Any], *, now: dateti
 
     session.flush()
     return sort_priority_candidates(candidates, now=ref)
+
+
+def apply_profile_to_account(account: ClipperAccount, profile: ProfileFetchResult) -> None:
+    """Persist fetched Instagram profile metadata (followers, posts, bio, avatar) onto ClipperAccount."""
+    if profile.full_name is not None:
+        account.full_name = profile.full_name
+    if profile.biography is not None:
+        account.biography = profile.biography
+    if profile.profile_pic_url is not None:
+        account.profile_pic_url = profile.profile_pic_url
+    if profile.followers_count is not None:
+        account.followers_count = profile.followers_count
+    if profile.following_count is not None:
+        account.following_count = profile.following_count
+    if profile.posts_count is not None:
+        account.posts_count = profile.posts_count
+    account.is_verified = bool(profile.is_verified)
+    account.is_private = bool(profile.is_private)
+    account.profile_fetched_at = profile.fetched_at
+    if profile.owner_id and not account.owner_id:
+        account.owner_id = profile.owner_id

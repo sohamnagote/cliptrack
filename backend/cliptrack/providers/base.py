@@ -56,6 +56,23 @@ class ReelFetchResult(BaseModel):
     extra_metrics: dict[str, float] = Field(default_factory=dict)
 
 
+class ProfileFetchResult(BaseModel):
+    """Normalized Instagram profile metadata for a clipper account."""
+
+    username: str
+    owner_id: str | None = None
+    full_name: str | None = None
+    biography: str | None = None
+    profile_pic_url: str | None = None
+    followers_count: int | None = None
+    following_count: int | None = None
+    posts_count: int | None = None
+    is_verified: bool = False
+    is_private: bool = False
+    fetched_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    source_provider: str = "session"
+
+
 class BaseProvider(Protocol):
     """Interface implemented by all Reel data providers."""
 

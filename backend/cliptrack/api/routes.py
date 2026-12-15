@@ -21,8 +21,10 @@ from cliptrack.core.analytics import (
     ReelCalcInput,
     ReelMetrics,
     SnapshotPoint,
+    compute_clipper_trust_score,
     compute_daily_series,
     compute_reel_metrics,
+    compute_reel_trust_score,
     generate_plain_insights,
 )
 from cliptrack.core.queue import estimate_full_cycle_minutes
@@ -67,6 +69,7 @@ from cliptrack.services.backup import (
 from cliptrack.services.demo_seed import load_demo_data
 from cliptrack.services.startup import is_start_with_windows_enabled, set_start_with_windows
 from cliptrack.services.tracking import (
+    apply_profile_to_account,
     ingest_fetch_result,
     load_settings,
     rate_config_from_settings,
@@ -890,6 +893,95 @@ async def delete_reel(reel_id: int, runtime: AppRuntime = Depends(get_runtime)) 
     return {"ok": True}
 
 
+def _serialize_clipper_account(acc: ClipperAccount) -> dict[str, Any]:
+    return {
+        "id": acc.id,
+        "instagram_username": acc.instagram_username,
+        "owner_id": acc.owner_id,
+        "graph_connected": acc.graph_connected,
+        "full_name": acc.full_name,
+        "biography": acc.biography,
+        "profile_pic_url": acc.profile_pic_url,
+        "followers_count": acc.followers_count,
+        "following_count": acc.following_count,
+        "posts_count": acc.posts_count,
+        "is_verified": acc.is_verified,
+        "is_private": acc.is_private,
+        "profile_fetched_at": _ensure_utc(acc.profile_fetched_at).isoformat() if acc.profile_fetched_at else None,
+    }
+
+
+def _build_clipper_profile_and_trust(
+    cl: Clipper,
+    active_reels: list[Reel],
+    rc_list: list[ReelCalcInput],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    unresolved_flags = [
+        f.type for r in active_reels for f in r.flags if not f.resolved
+    ]
+    fetched_accounts = [a for a in cl.accounts if a.profile_fetched_at is not None]
+    primary = fetched_accounts[0] if fetched_accounts else (cl.accounts[0] if cl.accounts else None)
+
+    follower_vals = [a.followers_count for a in cl.accounts if a.followers_count is not None]
+    following_vals = [a.following_count for a in cl.accounts if a.following_count is not None]
+    post_vals = [a.posts_count for a in cl.accounts if a.posts_count is not None]
+
+    followers_count = sum(follower_vals) if follower_vals else None
+    following_count = sum(following_vals) if following_vals else None
+    posts_count = sum(post_vals) if post_vals else None
+    is_verified = any(a.is_verified for a in cl.accounts)
+    is_private = bool(primary.is_private) if primary else False
+    graph_connected = any(a.graph_connected for a in cl.accounts)
+    has_owner_id = any(bool(a.owner_id) for a in cl.accounts)
+
+    trust = compute_clipper_trust_score(
+        reel_inputs=rc_list,
+        unresolved_flag_types=unresolved_flags,
+        followers_count=followers_count,
+        posts_count=posts_count,
+        is_private=is_private,
+        is_verified=is_verified,
+        graph_connected=graph_connected,
+        has_owner_id=has_owner_id,
+    )
+
+    profile_summary = {
+        "primary_handle": primary.instagram_username if primary else None,
+        "full_name": primary.full_name if primary else None,
+        "biography": primary.biography if primary else None,
+        "profile_pic_url": primary.profile_pic_url if primary else None,
+        "followers_count": followers_count,
+        "following_count": following_count,
+        "posts_count": posts_count,
+        "is_verified": is_verified,
+        "is_private": is_private,
+        "profile_fetched_at": (
+            _ensure_utc(primary.profile_fetched_at).isoformat()
+            if primary and primary.profile_fetched_at
+            else None
+        ),
+    }
+
+    trust_payload = {
+        "score": trust.score,
+        "grade": trust.grade,
+        "summary": trust.summary,
+        "engagement_rate": round(trust.engagement_rate, 6) if trust.engagement_rate is not None else None,
+        "avg_views_per_reel": trust.avg_views_per_reel,
+        "breakdown": [
+            {
+                "label": item.label,
+                "score": item.score,
+                "max_score": item.max_score,
+                "status": item.status,
+                "detail": item.detail,
+            }
+            for item in trust.breakdown
+        ],
+    }
+    return profile_summary, trust_payload
+
+
 @api_router.get("/clippers")
 async def list_clippers(
     range_expr: str = Query(default="30D"),
@@ -921,6 +1013,7 @@ async def list_clippers(
             metrics = [compute_reel_metrics(rc, window, verified_only=verified_only) for rc in rc_list]
             series = compute_daily_series(rc_list, window, verified_only=verified_only)
             token_status = runtime.providers.graph.get_clipper_token_status(cl.id)
+            profile_summary, trust_payload = _build_clipper_profile_and_trust(cl, active_reels, rc_list)
             out.append(
                 {
                     "id": cl.id,
@@ -929,15 +1022,9 @@ async def list_clippers(
                     "custom_cpm_rate": cl.custom_cpm_rate,
                     "auto_created": cl.auto_created,
                     "created_at": _ensure_utc(cl.created_at).isoformat() if cl.created_at else None,
-                    "accounts": [
-                        {
-                            "id": acc.id,
-                            "instagram_username": acc.instagram_username,
-                            "owner_id": acc.owner_id,
-                            "graph_connected": acc.graph_connected,
-                        }
-                        for acc in cl.accounts
-                    ],
+                    "accounts": [_serialize_clipper_account(acc) for acc in cl.accounts],
+                    "profile": profile_summary,
+                    "trust": trust_payload,
                     "graph_status": token_status,
                     "reel_count": len(active_reels),
                     "gained_views": sum(m.gained_views for m in metrics),
@@ -957,9 +1044,17 @@ async def get_clipper_detail(
     runtime: AppRuntime = Depends(get_runtime),
 ) -> dict[str, Any]:
     with runtime.db.session() as sess:
+        settings = load_settings(sess)
+        tz_name = str(settings.get("timezone", "Asia/Calcutta"))
+        window = _resolve_window(sess, range_expr, tz_name)
         cl = sess.scalar(
             select(Clipper)
-            .options(joinedload(Clipper.accounts))
+            .options(
+                joinedload(Clipper.accounts),
+                joinedload(Clipper.reels).joinedload(Reel.campaign),
+                joinedload(Clipper.reels).joinedload(Reel.snapshots),
+                joinedload(Clipper.reels).joinedload(Reel.flags),
+            )
             .where(Clipper.id == clipper_id)
         )
         if cl is None:
@@ -972,18 +1067,111 @@ async def get_clipper_detail(
             verified_only=verified_only,
             runtime=runtime,
         )
+        active_reels = [r for r in cl.reels if r.deleted_at is None]
+        rc_list = _to_calc_inputs(active_reels)
+        profile_summary, trust_payload = _build_clipper_profile_and_trust(cl, active_reels, rc_list)
+
+        reel_rows: list[dict[str, Any]] = []
+        for r, rc in zip(active_reels, rc_list, strict=True):
+            m = compute_reel_metrics(rc, window, verified_only=verified_only)
+            latest_snap = max(r.snapshots, key=lambda s: s.captured_at) if r.snapshots else None
+            unresolved = [f.type for f in r.flags if not f.resolved]
+            r_score, r_grade = compute_reel_trust_score(
+                current_views=m.current_views,
+                likes=latest_snap.likes if latest_snap else None,
+                comments=latest_snap.comments if latest_snap else None,
+                unresolved_flag_types=unresolved,
+                owner_verified=bool(r.owner_approved or "OWNER_MISMATCH" not in unresolved),
+                confidence=latest_snap.confidence if latest_snap else "scraped",
+            )
+            reel_rows.append(
+                {
+                    "id": r.id,
+                    "shortcode": r.shortcode,
+                    "url": r.url,
+                    "campaign_id": r.campaign_id,
+                    "campaign_name": r.campaign.name if r.campaign else "",
+                    "owner_username": r.owner_username,
+                    "caption": r.caption,
+                    "thumbnail_url": r.thumbnail_url,
+                    "posted_at": _ensure_utc(r.posted_at).isoformat() if r.posted_at else None,
+                    "status": r.status,
+                    "current_views": m.current_views,
+                    "gained_views": m.gained_views,
+                    "velocity_24h": m.velocity_24h,
+                    "likes": latest_snap.likes if latest_snap else None,
+                    "comments": latest_snap.comments if latest_snap else None,
+                    "engagement_rate": round(m.engagement_rate, 6) if m.engagement_rate is not None else None,
+                    "trust_score": r_score,
+                    "trust_grade": r_grade,
+                    "flags": [
+                        {"id": f.id, "type": f.type, "message": f.message, "resolved": f.resolved}
+                        for f in r.flags
+                        if not f.resolved
+                    ],
+                }
+            )
+        reel_rows.sort(key=lambda item: (item["gained_views"], item["current_views"]), reverse=True)
+
         return {
             "id": cl.id,
             "display_name": cl.display_name,
             "notes": cl.notes,
             "custom_cpm_rate": cl.custom_cpm_rate,
-            "accounts": [
-                {"id": a.id, "instagram_username": a.instagram_username, "graph_connected": a.graph_connected}
-                for a in cl.accounts
-            ],
+            "accounts": [_serialize_clipper_account(a) for a in cl.accounts],
+            "profile": profile_summary,
+            "trust": trust_payload,
+            "reels": reel_rows,
             "graph_status": runtime.providers.graph.get_clipper_token_status(cl.id),
             "dashboard": dash,
         }
+
+
+@api_router.post("/clippers/{clipper_id}/refresh-profile")
+async def refresh_clipper_profile(
+    clipper_id: int,
+    range_expr: str = Query(default="30D"),
+    runtime: AppRuntime = Depends(get_runtime),
+) -> dict[str, Any]:
+    with runtime.db.session() as sess:
+        cl = sess.scalar(
+            select(Clipper).options(joinedload(Clipper.accounts)).where(Clipper.id == clipper_id)
+        )
+        if cl is None:
+            raise HTTPException(status_code=404, detail="Clipper not found")
+        targets = [
+            (acc.id, acc.instagram_username, acc.graph_connected)
+            for acc in cl.accounts
+            if acc.instagram_username
+        ]
+    if not targets:
+        raise HTTPException(status_code=400, detail="No Instagram handles linked to this clipper.")
+
+    fetched: list[tuple[int, Any]] = []
+    errors: list[str] = []
+    for acc_id, uname, is_graph in targets:
+        try:
+            prof = await runtime.providers.fetch_profile(
+                uname,
+                graph_clipper_id=clipper_id,
+                owner_is_graph_connected=is_graph,
+            )
+            fetched.append((acc_id, prof))
+        except ProviderError as exc:
+            errors.append(f"@{uname}: {exc.message}")
+
+    if not fetched and errors:
+        raise HTTPException(status_code=502, detail="; ".join(errors))
+
+    with runtime.db.session() as sess:
+        for acc_id, prof in fetched:
+            acc_obj = sess.get(ClipperAccount, acc_id)
+            if acc_obj is not None:
+                apply_profile_to_account(acc_obj, prof)
+
+    detail = await get_clipper_detail(clipper_id, range_expr=range_expr, runtime=runtime)
+    detail["profile_refresh_warnings"] = errors
+    return detail
 
 
 @api_router.post("/clippers")

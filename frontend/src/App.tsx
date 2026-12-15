@@ -13,6 +13,7 @@ export function App() {
   const [activeTab, setActiveTab] = useState<NavTab>("dashboard");
   const [rangeExpr, setRangeExpr] = useState<string>("7D");
   const [needsManualFilter, setNeedsManualFilter] = useState<boolean>(false);
+  const [selectedClipperId, setSelectedClipperId] = useState<number | null>(null);
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [theme, setTheme] = useState<"dark" | "light">("dark");
   const [refreshKey, setRefreshKey] = useState(0);
@@ -53,6 +54,9 @@ export function App() {
 
   const handleNavigate = (tab: NavTab, opts?: { needsManualOnly?: boolean }) => {
     setNeedsManualFilter(Boolean(opts?.needsManualOnly));
+    if (tab !== "clippers") {
+      setSelectedClipperId(null);
+    }
     setActiveTab(tab);
   };
 
@@ -136,10 +140,19 @@ export function App() {
                   rangeExpr={rangeExpr}
                   onChangeRange={setRangeExpr}
                   initialNeedsManualOnly={needsManualFilter}
+                  onOpenClipperProfile={(cid) => {
+                    setSelectedClipperId(cid);
+                    setActiveTab("clippers");
+                  }}
                 />
               )}
               {activeTab === "clippers" && (
-                <ClippersScreen rangeExpr={rangeExpr} onChangeRange={setRangeExpr} />
+                <ClippersScreen
+                  rangeExpr={rangeExpr}
+                  onChangeRange={setRangeExpr}
+                  initialSelectedClipperId={selectedClipperId}
+                  onClearInitialSelection={() => setSelectedClipperId(null)}
+                />
               )}
               {activeTab === "campaigns" && (
                 <CampaignsScreen rangeExpr={rangeExpr} onChangeRange={setRangeExpr} />

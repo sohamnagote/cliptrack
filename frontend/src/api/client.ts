@@ -264,6 +264,12 @@ export const api = {
   getClipper: (id: number, params: { range_expr: string; verified_only?: boolean }) =>
     request<ClipperDetailResponse>(`/api/clippers/${id}${buildQuery(params)}`),
 
+  refreshClipperProfile: (id: number, rangeExpr: string) =>
+    request<ClipperDetailResponse>(
+      `/api/clippers/${id}/refresh-profile${buildQuery({ range_expr: rangeExpr })}`,
+      { method: "POST" }
+    ),
+
   createClipper: (payload: {
     display_name: string;
     notes: string;

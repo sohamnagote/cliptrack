@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
+from cliptrack.providers.base import ProfileFetchResult
 from fastapi.testclient import TestClient
 
 AUTH_HEADERS = {"X-ClipTrack-Token": "test-launch-token-123"}
@@ -100,3 +101,49 @@ def test_end_to_end_campaign_clipper_duplicate_and_manual_payout(api_client: Tes
     r_pay_ver = api_client.get("/api/reports/payouts?range_expr=30D&verified_only=true", headers=AUTH_HEADERS)
     assert r_pay_ver.status_code == 200
     assert r_pay_ver.json()["rows"][0]["payout"] == 0.0
+
+    # 7. Refresh Clipper IG Profile (followers, posts, bio, avatar) & verify View Profile + Trust Score
+    runtime = api_client.app.state.runtime  # type: ignore[attr-defined]
+
+    async def _fake_fetch_profile(
+        username: str,
+        *,
+        graph_clipper_id: int | None = None,
+        owner_is_graph_connected: bool = False,
+    ) -> ProfileFetchResult:
+        return ProfileFetchResult(
+            username=username,
+            owner_id="987654321",
+            full_name="Alex Clips Official",
+            biography="Top clipping edits",
+            profile_pic_url="https://cdn.example.com/alex.jpg",
+            followers_count=18400,
+            following_count=312,
+            posts_count=64,
+            is_verified=True,
+            is_private=False,
+        )
+
+    runtime.providers.fetch_profile = _fake_fetch_profile
+
+    r_ref = api_client.post(f"/api/clippers/{clip_id}/refresh-profile?range_expr=30D", headers=AUTH_HEADERS)
+    assert r_ref.status_code == 200
+    detail = r_ref.json()
+    assert detail["profile"]["followers_count"] == 18400
+    assert detail["profile"]["following_count"] == 312
+    assert detail["profile"]["posts_count"] == 64
+    assert detail["profile"]["biography"] == "Top clipping edits"
+    assert detail["profile"]["is_verified"] is True
+    assert detail["trust"]["score"] >= 80
+    assert detail["trust"]["grade"] == "High Trust"
+    assert len(detail["reels"]) == 2
+    assert detail["reels"][0]["shortcode"] == "TestCode111"
+    assert detail["reels"][0]["current_views"] == 12500
+
+    # 8. Clippers list also surfaces profile counts & trust score
+    r_list = api_client.get("/api/clippers?range_expr=30D", headers=AUTH_HEADERS)
+    assert r_list.status_code == 200
+    item = r_list.json()[0]
+    assert item["profile"]["followers_count"] == 18400
+    assert item["profile"]["posts_count"] == 64
+    assert item["trust"]["score"] == detail["trust"]["score"]

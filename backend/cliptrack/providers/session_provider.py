@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import html
 import importlib.util
 import json
 import logging
@@ -21,7 +22,12 @@ import httpx
 
 from cliptrack.core.urls import normalize_instagram_url, shortcode_to_media_id
 from cliptrack.models import ConfidenceLevel
-from cliptrack.providers.base import ProviderError, ProviderErrorCode, ReelFetchResult
+from cliptrack.providers.base import (
+    ProfileFetchResult,
+    ProviderError,
+    ProviderErrorCode,
+    ReelFetchResult,
+)
 from cliptrack.secrets_store import (
     KEY_IG_SESSION_COOKIES,
     KEY_IG_SESSION_META,
@@ -163,6 +169,91 @@ def _parse_media_item(item: dict[str, Any], shortcode: str) -> ReelFetchResult |
         fetched_at=datetime.now(UTC),
         source_provider="session",
         confidence=ConfidenceLevel.SCRAPED.value,
+    )
+
+
+def parse_compact_count(raw: str | None) -> int | None:
+    """Parse compact Instagram counts like '1,155', '12.4K', '1.5M', '2B' into int."""
+    if not raw:
+        return None
+    cleaned = raw.strip().replace(",", "").upper()
+    m = re.match(r"^(\d+(?:\.\d+)?)\s*([KMB])?$", cleaned)
+    if not m:
+        return None
+    val = float(m.group(1))
+    suffix = m.group(2)
+    mult = {"K": 1_000, "M": 1_000_000, "B": 1_000_000_000}.get(suffix or "", 1)
+    return int(round(val * mult))
+
+
+def _extract_meta_content(page_html: str, *keys: str) -> str | None:
+    """Extract meta tag content attribute matching any of the given name/property keys."""
+    for key in keys:
+        patterns = [
+            rf'<meta[^>]+(?:property|name)=["\']{re.escape(key)}["\'][^>]+content=["\']([^"\']*)["\']',
+            rf'<meta[^>]+content=["\']([^"\']*)["\'][^>]+(?:property|name)=["\']{re.escape(key)}["\']',
+        ]
+        for pat in patterns:
+            m = re.search(pat, page_html, flags=re.IGNORECASE)
+            if m:
+                return html.unescape(m.group(1)).strip()
+    return None
+
+
+def parse_ig_profile_html(page_html: str, username: str) -> ProfileFetchResult | None:
+    """Parse public Instagram profile HTML meta tags (followers, following, posts, avatar, full name, bio)."""
+    clean_handle = username.strip().lstrip("@").lower()
+    og_desc = _extract_meta_content(page_html, "og:description", "description")
+    desc = _extract_meta_content(page_html, "description")
+    og_title = _extract_meta_content(page_html, "og:title")
+    og_image = _extract_meta_content(page_html, "og:image")
+
+    followers: int | None = None
+    following: int | None = None
+    posts: int | None = None
+    for candidate in (og_desc, desc):
+        if not candidate:
+            continue
+        m_counts = re.search(
+            r"([\d.,]+\s*[KMB]?)\s+Followers,\s+([\d.,]+\s*[KMB]?)\s+Following,\s+([\d.,]+\s*[KMB]?)\s+Posts",
+            candidate,
+            flags=re.IGNORECASE,
+        )
+        if m_counts:
+            followers = parse_compact_count(m_counts.group(1))
+            following = parse_compact_count(m_counts.group(2))
+            posts = parse_compact_count(m_counts.group(3))
+            break
+
+    if followers is None and og_title is None:
+        return None
+
+    full_name: str | None = None
+    if og_title:
+        m_title = re.match(r"^(.*?)\s*\(@[A-Za-z0-9._]+\)", og_title)
+        if m_title:
+            candidate_name = m_title.group(1).strip()
+            if candidate_name:
+                full_name = candidate_name
+
+    biography: str | None = None
+    if desc:
+        m_bio = re.search(r'on Instagram:\s*"(.*)"\s*$', desc, flags=re.DOTALL)
+        if m_bio:
+            bio_text = m_bio.group(1).strip()
+            if bio_text:
+                biography = bio_text
+
+    return ProfileFetchResult(
+        username=clean_handle,
+        full_name=full_name,
+        biography=biography,
+        profile_pic_url=og_image or None,
+        followers_count=followers,
+        following_count=following,
+        posts_count=posts,
+        fetched_at=datetime.now(UTC),
+        source_provider="session",
     )
 
 
@@ -770,3 +861,72 @@ class SessionProvider:
             return await asyncio.to_thread(
                 self._fetch_via_hidden_browser_sync, link.shortcode, link.canonical_url
             )
+
+    async def fetch_profile(self, username: str) -> ProfileFetchResult:
+        """Fetch Instagram profile summary (followers, following, posts, bio, avatar)."""
+        clean = username.strip().lstrip("@").lower()
+        if not clean or clean.isdigit():
+            raise ProviderError(
+                ProviderErrorCode.NOT_FOUND,
+                "Invalid Instagram username for profile lookup.",
+                provider=self.name,
+                retryable=False,
+            )
+        profile_url = f"https://www.instagram.com/{clean}/"
+        # Public profile page HTML serves og:description + og:title cleanly without risking burner session flags
+        status_code, body, _, final_url = await self._http_get(
+            profile_url,
+            cookies={},
+            headers={"User-Agent": USER_AGENT, "Accept-Language": "en-US,en;q=0.9"},
+            follow_redirects=True,
+        )
+        if status_code == 429:
+            raise ProviderError(
+                ProviderErrorCode.RATE_LIMITED,
+                "Instagram rate-limited profile lookup (HTTP 429).",
+                provider=self.name,
+            )
+        if status_code == 404:
+            raise ProviderError(
+                ProviderErrorCode.NOT_FOUND,
+                f"Instagram profile @{clean} not found.",
+                provider=self.name,
+                retryable=False,
+            )
+        if status_code == 200 and "/accounts/login" not in final_url:
+            parsed = parse_ig_profile_html(body, clean)
+            if parsed is not None and parsed.followers_count is not None:
+                return parsed
+
+        # Secondary check with burner cookies if anonymous response lacked metrics
+        try:
+            cookies, csrf = self._build_cookie_jar()
+        except ProviderError:
+            raise ProviderError(
+                ProviderErrorCode.PROVIDER_DOWN,
+                f"Could not extract followers/posts for @{clean} from public page.",
+                provider=self.name,
+            ) from None
+
+        headers = self._build_headers(csrf, referer="https://www.instagram.com/")
+        code2, body2, _, url2 = await self._http_get(
+            profile_url,
+            cookies=cookies,
+            headers=headers,
+            follow_redirects=True,
+        )
+        if code2 == 429:
+            raise ProviderError(
+                ProviderErrorCode.RATE_LIMITED,
+                "Instagram rate-limited authenticated profile lookup (HTTP 429).",
+                provider=self.name,
+            )
+        if code2 == 200 and "/accounts/login" not in url2:
+            parsed2 = parse_ig_profile_html(body2, clean)
+            if parsed2 is not None:
+                return parsed2
+        raise ProviderError(
+            ProviderErrorCode.PROVIDER_DOWN,
+            f"Instagram profile lookup returned HTTP {code2} without profile metadata.",
+            provider=self.name,
+        )

@@ -48,6 +48,15 @@ def _reconcile_legacy_schema(engine: Engine) -> None:
             ("graph_connected", "BOOLEAN NOT NULL DEFAULT 0"),
             ("ig_user_id", "VARCHAR(64)"),
             ("owner_id", "VARCHAR(64)"),
+            ("full_name", "VARCHAR(200)"),
+            ("biography", "TEXT"),
+            ("profile_pic_url", "TEXT"),
+            ("followers_count", "INTEGER"),
+            ("following_count", "INTEGER"),
+            ("posts_count", "INTEGER"),
+            ("is_verified", "BOOLEAN NOT NULL DEFAULT 0"),
+            ("is_private", "BOOLEAN NOT NULL DEFAULT 0"),
+            ("profile_fetched_at", "DATETIME"),
         ],
         "reels": [
             ("owner_id", "VARCHAR(64)"),
@@ -123,10 +132,10 @@ def _reconcile_legacy_schema(engine: Engine) -> None:
             text("CREATE TABLE IF NOT EXISTS alembic_version (version_num VARCHAR(32) NOT NULL)")
         )
         conn.execute(text("DELETE FROM alembic_version"))
-        conn.execute(text("INSERT INTO alembic_version (version_num) VALUES ('0002_feature_pass')"))
+        conn.execute(text("INSERT INTO alembic_version (version_num) VALUES ('0003_clipper_profile_and_trust')"))
 
 
-def _is_db_at_head(db_path: Path, head_rev: str = "0002_feature_pass") -> bool:
+def _is_db_at_head(db_path: Path, head_rev: str = "0003_clipper_profile_and_trust") -> bool:
     if not db_path.is_file() or db_path.stat().st_size == 0:
         return False
     conn = sqlite3.connect(str(db_path))
