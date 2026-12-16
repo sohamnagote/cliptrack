@@ -83,6 +83,19 @@ class TrackingScheduler:
             ).all()
             for r in stale_fetching:
                 r.fetch_state = FetchState.QUEUED.value
+            stale_timeout_failed = sess.scalars(
+                select(Reel)
+                .options(joinedload(Reel.snapshots))
+                .where(
+                    Reel.deleted_at.is_(None),
+                    Reel.fetch_state == FetchState.FAILED.value,
+                    Reel.last_error_code.in_(["PROVIDER_DOWN", "RATE_LIMITED"]),
+                )
+            ).unique().all()
+            for r in stale_timeout_failed:
+                if r.snapshots:
+                    r.fetch_state = FetchState.DONE.value
+                    r.needs_manual_check = False
             sess.flush()
 
             queued_reels = sess.scalars(
@@ -214,7 +227,7 @@ class TrackingScheduler:
                     graph_clipper_id=clipper_id,
                     owner_is_graph_connected=graph_connected,
                 ),
-                timeout=35.0,
+                timeout=90.0,
             )
             with self.db.session() as sess:
                 snap = ingest_fetch_result(
@@ -273,7 +286,7 @@ class TrackingScheduler:
                 "error": exc.message,
             }
         except TimeoutError:
-            msg = "Fetch timed out after 35s."
+            msg = "Fetch timed out after 90s."
             logger.warning("Timeout refreshing reel %s", reel_id)
             with self.db.session() as sess:
                 record_fetch_failure(
@@ -368,7 +381,7 @@ class TrackingScheduler:
                                 failed += 1
 
                 if pending or self._priority_queue:
-                    await asyncio.gather(*(_due_worker() for _ in range(3)))
+                    await _due_worker()
                 self.last_run_at = datetime.now(UTC)
                 return {"refreshed": refreshed, "failed": failed, "skipped": 0}
             finally:

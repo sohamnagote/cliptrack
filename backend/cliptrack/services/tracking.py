@@ -503,8 +503,14 @@ def record_fetch_failure(
     reel.last_checked_at = now
     reel.last_error_code = error_code
     reel.last_error = error_message
-    reel.fetch_state = FetchState.FAILED.value
-    reel.needs_manual_check = True
+
+    transient_with_data = bool(reel.snapshots) and error_code in ("RATE_LIMITED", "PROVIDER_DOWN")
+    if transient_with_data:
+        reel.fetch_state = FetchState.DONE.value
+        reel.needs_manual_check = False
+    else:
+        reel.fetch_state = FetchState.FAILED.value
+        reel.needs_manual_check = True
 
     if error_code in ("NOT_FOUND", "PRIVATE_ACCOUNT"):
         reel.status = ReelStatus.UNAVAILABLE.value
