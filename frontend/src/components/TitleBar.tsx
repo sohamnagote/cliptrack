@@ -75,7 +75,7 @@ export function TitleBar({
                   onClick={() => onSelectTab(item.id)}
                   title={item.label}
                   aria-label={item.label}
-                  className={`ct-press relative shrink-0 flex items-center gap-1.5 px-3 min-h-[32px] rounded-full text-xs font-medium transition-colors duration-150 ${
+                  className={`relative shrink-0 flex items-center gap-1.5 px-3 min-h-[32px] rounded-full text-xs font-medium transition-colors duration-150 ${
                     active
                       ? "text-white"
                       : "text-[#6E6E73] dark:text-[#98A2B3] hover:text-[#1D1D1F] dark:hover:text-white"
@@ -84,14 +84,14 @@ export function TitleBar({
                   {active && (
                     <m.span
                       layoutId="nav-active-pill"
-                      transition={{ type: "spring", stiffness: 420, damping: 26, mass: 0.9 }}
-                      className="absolute inset-0 rounded-full bg-[#0066cc] dark:bg-[#0071e3] -z-10"
+                      transition={{ type: "spring", stiffness: 340, damping: 28, mass: 0.85 }}
+                      className="absolute inset-0 rounded-full bg-[#0066cc] dark:bg-[#0071e3] z-0"
                     />
                   )}
-                  <Icon className="w-3.5 h-3.5 shrink-0" />
-                  <span className="hidden min-[1100px]:inline">{item.label}</span>
+                  <Icon className="w-3.5 h-3.5 shrink-0 relative z-10" />
+                  <span className="hidden min-[1100px]:inline relative z-10">{item.label}</span>
                   {item.id === "reels" && (health?.needs_manual_count ?? 0) > 0 && (
-                    <span className="ml-0.5 px-1.5 py-0.2 rounded-full text-[10px] font-semibold bg-amber-500/20 text-amber-700 dark:text-amber-300 tabular-nums">
+                    <span className="relative z-10 ml-0.5 px-1.5 py-0.2 rounded-full text-[10px] font-semibold bg-amber-500/20 text-amber-700 dark:text-amber-300 tabular-nums">
                       {health?.needs_manual_count}
                     </span>
                   )}

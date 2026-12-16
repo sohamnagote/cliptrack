@@ -433,10 +433,10 @@ export function ReelsTable({
           onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
           className="max-h-[68vh] min-h-[320px] overflow-auto ct-scroll-main"
         >
-          <table className="w-full min-w-full table-fixed text-left text-xs border-collapse">
+          <table className="w-full min-w-full table-auto text-left text-xs border-collapse">
             <colgroup>
               <col style={{ width: "44px" }} />
-              <col />
+              <col style={{ width: "auto" }} />
               {showClipperCol && <col style={{ width: "136px" }} />}
               {showPostedCol && <col style={{ width: "106px" }} />}
               <col style={{ width: "104px" }} />

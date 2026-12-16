@@ -77,6 +77,7 @@ body,
 .ct-scroll-main {
   scrollbar-gutter: stable;
   overscroll-behavior: contain;
+  scroll-behavior: smooth;
 }
 
 .tabular-nums {
@@ -87,6 +88,7 @@ body,
   background: var(--surface-glass);
   border: 1px solid var(--border-glass);
   border-radius: var(--radius-panel);
+  contain: layout paint;
   transition: background-color 160ms ease-out, border-color 160ms ease-out;
 }
 
@@ -172,20 +174,10 @@ html.light .bg-white\/5 {
   outline-offset: 2px;
 }
 
-/* Smooth Apple bubble-like micro-interaction on buttons & interactive pills */
+/* Subtle color transition on buttons & interactive pills */
 button:not(:disabled),
 .ct-press {
-  transition: transform 200ms cubic-bezier(0.34, 1.56, 0.64, 1), background-color 150ms ease, color 150ms ease, border-color 150ms ease, opacity 150ms ease;
-}
-button:not(:disabled):active,
-.ct-press:active {
-  transform: scale(0.95);
-}
-.ct-press:hover {
-  transform: scale(1.015);
-}
-.ct-row-press:active {
-  transform: scale(0.996);
+  transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease, opacity 150ms ease;
 }
 
 /* Subtle dark smoked-glass mesh animation (muted teal & blue only, 8-12% opacity) */

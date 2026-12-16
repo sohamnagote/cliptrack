@@ -18,6 +18,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { api } from "../api/client";
+import { UsdMoney } from "../components/ContainerTextFlip";
 import { ExportSplitButton } from "../components/ExportSplitButton";
 import { TimeRangeBar } from "../components/TimeRangeBar";
 import type {
@@ -601,18 +602,32 @@ export function CampaignsScreen({ rangeExpr, onChangeRange }: CampaignsScreenPro
               </div>
 
               {payoutMode === "PER_REEL" ? (
-                <div>
-                  <label className="text-xs text-slate-300">Max Payout / Reel (optional)</label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0.01"
-                    value={maxPayoutPerReel}
-                    onChange={(e) => setMaxPayoutPerReel(e.target.value)}
-                    placeholder="No cap"
-                    className="glass-input w-full mt-1 px-3 py-2 text-xs text-white tabular-nums"
-                  />
-                </div>
+                <>
+                  <div>
+                    <label className="text-xs text-slate-300">Max Payout / Reel (optional)</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0.01"
+                      value={maxPayoutPerReel}
+                      onChange={(e) => setMaxPayoutPerReel(e.target.value)}
+                      placeholder="No cap"
+                      className="glass-input w-full mt-1 px-3 py-2 text-xs text-white tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-xs text-slate-300">Budget cap ({currency}, optional)</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0.01"
+                      value={budgetCap}
+                      onChange={(e) => setBudgetCap(e.target.value)}
+                      placeholder="No campaign cap"
+                      className="glass-input w-full mt-1 px-3 py-2 text-xs text-white tabular-nums"
+                    />
+                  </div>
+                </>
               ) : (
                 <>
                   <div>
@@ -1048,7 +1063,11 @@ export function CampaignsScreen({ rangeExpr, onChangeRange }: CampaignsScreenPro
             <div className="text-right tabular-nums">
               <div className="text-xs text-slate-400">Campaign Payout Owed</div>
               <div className="text-2xl font-semibold text-emerald-300">
-                {formatMoney2(summary.total_owed, camp.currency)}
+                <UsdMoney
+                  amount={summary.total_owed}
+                  currency={camp.currency}
+                  usdText={formatMoney2(summary.total_owed, camp.currency)}
+                />
               </div>
               <div className="text-[11px] text-slate-400">
                 Raw {summary.total_raw_views.toLocaleString()} · Counted {summary.total_counted_views.toLocaleString()}
@@ -1171,7 +1190,7 @@ export function CampaignsScreen({ rangeExpr, onChangeRange }: CampaignsScreenPro
                     </span>
                   </th>
                   <th className="py-2 pr-3 text-right">Share %</th>
-                  <th className="py-2 text-right">Payout Owed</th>
+                  <th className="py-2 pr-4 text-right whitespace-nowrap">Payout Owed</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/5 tabular-nums">
@@ -1191,8 +1210,12 @@ export function CampaignsScreen({ rangeExpr, onChangeRange }: CampaignsScreenPro
                     <td className="py-2.5 pr-3 text-right text-cyan-300">+{row.gained_views.toLocaleString()}</td>
                     <td className="py-2.5 pr-3 text-right text-white font-medium">{row.counted_views.toLocaleString()}</td>
                     <td className="py-2.5 pr-3 text-right text-slate-300">{row.share_percent.toFixed(1)}%</td>
-                    <td className="py-2.5 text-right font-semibold text-emerald-300">
-                      {formatMoney2(row.payout, row.currency)}
+                    <td className="py-2.5 pr-4 text-right font-semibold text-emerald-300 whitespace-nowrap">
+                      <UsdMoney
+                        amount={row.payout}
+                        currency={row.currency}
+                        usdText={formatMoney2(row.payout, row.currency)}
+                      />
                     </td>
                   </tr>
                 ))}
@@ -1206,7 +1229,13 @@ export function CampaignsScreen({ rangeExpr, onChangeRange }: CampaignsScreenPro
                   <td className="py-2.5 pr-3 text-right text-cyan-300">+{summary.total_raw_views.toLocaleString()}</td>
                   <td className="py-2.5 pr-3 text-right text-white">{summary.total_counted_views.toLocaleString()}</td>
                   <td className="py-2.5 pr-3 text-right text-slate-300">{summary.total_counted_views > 0 ? "100.0%" : "0.0%"}</td>
-                  <td className="py-2.5 text-right text-emerald-300">{formatMoney2(summary.total_owed, camp.currency)}</td>
+                  <td className="py-2.5 pr-4 text-right text-emerald-300 whitespace-nowrap">
+                    <UsdMoney
+                      amount={summary.total_owed}
+                      currency={camp.currency}
+                      usdText={formatMoney2(summary.total_owed, camp.currency)}
+                    />
+                  </td>
                 </tr>
               </tfoot>
             </table>
@@ -1334,7 +1363,11 @@ export function CampaignsScreen({ rangeExpr, onChangeRange }: CampaignsScreenPro
                 <div>
                   <div className="text-[10px] text-slate-400">Total Payout</div>
                   <div className="font-semibold text-emerald-300">
-                    {formatMoney2(c.total_payout, c.currency)}
+                    <UsdMoney
+                      amount={c.total_payout}
+                      currency={c.currency}
+                      usdText={formatMoney2(c.total_payout, c.currency)}
+                    />
                   </div>
                 </div>
               </div>

@@ -18,6 +18,7 @@ import {
   Users,
 } from "lucide-react";
 import { api, desktopBridge } from "../api/client";
+import { UsdMoney } from "../components/ContainerTextFlip";
 import { ExportSplitButton } from "../components/ExportSplitButton";
 import { TimeRangeBar } from "../components/TimeRangeBar";
 import type { ClipperDetailResponse, ClipperItem } from "../types";
@@ -443,13 +444,16 @@ export function ClippersScreen({
             </div>
           </div>
           <div className="glass-panel p-4">
-            <div className="text-[11px] text-slate-400">Payout Owed</div>
+            <div className="text-[11px] text-slate-400">Paid / Owed Till Now</div>
             <div className="text-2xl font-semibold text-emerald-300 mt-1">
-              {detail.dashboard.currency}{" "}
-              {detail.dashboard.kpis.payout_owed.toLocaleString(undefined, {
-                minimumFractionDigits: 2,
-                maximumFractionDigits: 2,
-              })}
+              <UsdMoney
+                amount={detail.dashboard.kpis.payout_owed}
+                currency={detail.dashboard.currency}
+                usdText={`${detail.dashboard.currency} ${detail.dashboard.kpis.payout_owed.toLocaleString(undefined, {
+                  minimumFractionDigits: 2,
+                  maximumFractionDigits: 2,
+                })}`}
+              />
             </div>
           </div>
         </div>
@@ -806,7 +810,11 @@ export function ClippersScreen({
                   <div>
                     <div className="text-[10px] text-slate-400">Payout</div>
                     <div className="font-semibold text-emerald-300">
-                      ${cl.payout_owed.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      <UsdMoney
+                        amount={cl.payout_owed}
+                        currency="USD"
+                        usdText={`$${cl.payout_owed.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+                      />
                     </div>
                   </div>
                 </div>

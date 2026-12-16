@@ -2599,3 +2599,17 @@ async def export_data(
             "X-Export-Rows": str(row_count),
         },
     )
+
+
+@api_router.get("/fx/usd-inr")
+async def get_fx_usd_inr(
+    force_refresh: bool = Query(default=False),
+    runtime: AppRuntime = Depends(get_runtime),
+) -> dict[str, Any]:
+    from cliptrack.services.fx import get_usd_to_inr_rate
+
+    def _work() -> dict[str, Any]:
+        with runtime.db.session() as sess:
+            return get_usd_to_inr_rate(sess, force_refresh=force_refresh)
+
+    return await asyncio.to_thread(_work)

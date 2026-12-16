@@ -155,6 +155,11 @@ function buildQuery(params: Record<string, string | number | boolean | null | un
 export const api = {
   health: () => request<HealthResponse>("/api/health"),
 
+  getUsdInrRate: (forceRefresh = false) =>
+    request<{ base: string; target: string; rate: number; updated_at: string | null; source: string }>(
+      `/api/fx/usd-inr${forceRefresh ? "?force_refresh=true" : ""}`
+    ),
+
   parseTime: (expr: string, campaignId?: number | null) =>
     request<TimeParseResponse>("/api/time-parse", {
       method: "POST",

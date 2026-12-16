@@ -16,10 +16,10 @@ import {
   AlertTriangle,
   ArrowUpRight,
   ShieldCheck,
-  Sparkles,
 } from "lucide-react";
 import { api } from "../api/client";
 import { AnimatedNumber } from "../components/AnimatedNumber";
+import { UsdMoney } from "../components/ContainerTextFlip";
 import { ExportSplitButton } from "../components/ExportSplitButton";
 import { TimeRangeBar } from "../components/TimeRangeBar";
 import type {
@@ -309,9 +309,10 @@ export function DashboardScreen({
             <div className="glass-panel glass-panel-interactive p-4">
               <div className="text-[11px] uppercase tracking-wider text-slate-400">Payout Owed</div>
               <div className="mt-2 text-2xl font-semibold text-emerald-300">
-                <AnimatedNumber
-                  value={data.kpis.payout_owed}
-                  formatter={(n) => formatMoney(n, data.currency)}
+                <UsdMoney
+                  amount={data.kpis.payout_owed}
+                  currency={data.currency}
+                  usdText={formatMoney(data.kpis.payout_owed, data.currency)}
                 />
               </div>
               <div className="mt-1 text-[11px] text-slate-400">
@@ -328,9 +329,8 @@ export function DashboardScreen({
             </div>
           </div>
 
-          {/* Primary Area Chart + Auto Insights (12-col: 8+4 >=1400px, stacked <1100px) */}
-          <div className="grid grid-cols-1 min-[1100px]:grid-cols-12 gap-4 items-stretch">
-            <div className="glass-panel p-5 min-[1100px]:col-span-7 min-[1400px]:col-span-8 flex flex-col">
+          {/* Primary Area Chart (full width) */}
+          <div className="glass-panel p-5 flex flex-col">
               <div className="flex items-center justify-between mb-4">
                 <div>
                   <h3 className="text-sm font-semibold text-white">
@@ -400,37 +400,6 @@ export function DashboardScreen({
               </div>
             </div>
 
-            {/* Auto Insights Panel */}
-            <div className="glass-panel p-5 min-[1100px]:col-span-5 min-[1400px]:col-span-4 flex flex-col justify-between">
-              <div>
-                <div className="flex items-center gap-2 mb-3">
-                  <Sparkles className="w-4 h-4 text-cyan-300" />
-                  <h3 className="text-sm font-semibold text-white">Auto Insights</h3>
-                </div>
-                <ul className="space-y-3">
-                  {data.insights.map((line, idx) => (
-                    <li
-                      key={idx}
-                      className="p-3 rounded-2xl bg-white/[0.04] border border-white/10 text-xs text-slate-200 leading-relaxed"
-                    >
-                      {line}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-              <div className="pt-4 mt-4 border-t border-white/10 flex items-center justify-between text-[11px] text-slate-400">
-                <span>All math uses local snapshots</span>
-                <button
-                  type="button"
-                  onClick={() => onNavigate("campaigns")}
-                  className="text-cyan-300 hover:underline"
-                >
-                  View Payouts →
-                </button>
-              </div>
-            </div>
-          </div>
-
           {/* Leaderboard Bar Chart + Donut View Share (side-by-side >=1200px) */}
           <div className="grid grid-cols-1 min-[1200px]:grid-cols-2 gap-4 items-stretch">
             <div className="glass-panel p-5 flex flex-col">
@@ -459,7 +428,7 @@ export function DashboardScreen({
                       dataKey="display_name"
                       axisLine={false}
                       tickLine={false}
-                      tick={{ fill: "#E2E8F0", fontSize: 11 }}
+                      tick={{ fill: "#6E6E73", fontSize: 11 }}
                       width={105}
                     />
                     <Tooltip
