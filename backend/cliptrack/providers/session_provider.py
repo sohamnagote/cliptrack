@@ -314,6 +314,14 @@ class SessionProvider:
         self.secrets.delete_secret(KEY_IG_SESSION_COOKIES)
         self.secrets.delete_secret(KEY_IG_SESSION_META)
 
+    def mark_session_expired(self, reason: str = "Session expired") -> None:
+        """Mark cached session metadata as unvalidated so Settings reflects expired cookies."""
+        meta = self.secrets.get_json(KEY_IG_SESSION_META)
+        updated: dict[str, Any] = dict(meta) if isinstance(meta, dict) else {}
+        updated["validated"] = False
+        updated["expired_reason"] = reason
+        self.secrets.set_json(KEY_IG_SESSION_META, updated)
+
     def _build_headers(self, csrf: str, referer: str = "https://www.instagram.com/") -> dict[str, str]:
         return {
             "User-Agent": USER_AGENT,

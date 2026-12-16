@@ -141,6 +141,12 @@ class YtDlpProvider:
                 info = await asyncio.to_thread(self._extract_sync, link.canonical_url, cookie_path)
             except DownloadError as exc:
                 msg = str(exc).lower()
+                if "<!doctype" in msg or "failed to parse json" in msg:
+                    raise ProviderError(
+                        ProviderErrorCode.AUTH_FAILED,
+                        "Instagram returned an HTML login/challenge page instead of JSON (burner session expired or blocked).",
+                        provider=self.name,
+                    ) from exc
                 if "login" in msg or "cookies" in msg or "session" in msg:
                     raise ProviderError(
                         ProviderErrorCode.AUTH_FAILED,

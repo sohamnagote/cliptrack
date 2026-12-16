@@ -130,6 +130,8 @@ class ProviderManager:
             return
 
         if provider_name in ("session", "ytdlp") and (is_auth_block or is_rate_limit):
+            if provider_name == "session" and is_auth_block:
+                self.session.mark_session_expired(exc.message)
             self.scrape_limiter.pause_for(self.rate_config.pause_on_block_minutes, now)
             if self.on_notify is not None:
                 title = "Instagram Session Paused" if is_auth_block else "Instagram Rate Limited"
@@ -281,6 +283,11 @@ class ProviderManager:
             )
         except ProviderError as exc:
             ms = int((time.perf_counter() - t0) * 1000)
+            if provider_name == "session" and exc.code in (
+                ProviderErrorCode.AUTH_FAILED,
+                ProviderErrorCode.CHECKPOINT_REQUIRED,
+            ):
+                self.session.mark_session_expired(exc.message)
             return ProviderTestResult(
                 provider=provider_name,
                 ok=False,
