@@ -19,7 +19,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { api } from "../api/client";
+import { api, desktopBridge } from "../api/client";
 import type { CrossCheckResponse, ReelDetailResponse } from "../types";
 
 interface ReelDrawerProps {
@@ -43,6 +43,18 @@ export function ReelDrawer({ reelId, rangeExpr, onClose, onChanged }: ReelDrawer
   // Cross-check state
   const [provA, setProvA] = useState<"session" | "ytdlp" | "graph">("session");
   const [provB, setProvB] = useState<"session" | "ytdlp" | "graph">("ytdlp");
+
+  useEffect(() => {
+    if (reelId === null) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [reelId, onClose]);
   const [crossResult, setCrossResult] = useState<CrossCheckResponse | null>(null);
   const [actionMsg, setActionMsg] = useState<string | null>(null);
 
@@ -153,8 +165,8 @@ export function ReelDrawer({ reelId, rangeExpr, onClose, onChanged }: ReelDrawer
   };
 
   return (
-    <div className="fixed inset-0 z-40 flex justify-end bg-black/50 backdrop-blur-sm">
-      <div className="w-full max-w-2xl h-full overflow-y-auto glass-panel rounded-none rounded-l-[24px] p-6 space-y-5 border-r-0">
+    <div className="fixed inset-0 z-40 flex justify-end bg-black/40">
+      <div className="w-full min-[900px]:w-[clamp(420px,38vw,640px)] h-full overflow-y-auto ct-scroll-main bg-white dark:bg-[#1C1C1E] text-[#1D1D1F] dark:text-white border-l border-[#E0E0E0] dark:border-white/10 shadow-2xl p-6 space-y-5">
         <div className="flex items-start justify-between gap-4">
           <div>
             <div className="flex items-center gap-2">
@@ -177,21 +189,21 @@ export function ReelDrawer({ reelId, rangeExpr, onClose, onChanged }: ReelDrawer
 
           <div className="flex items-center gap-2">
             {detail && (
-              <a
-                href={detail.url}
-                target="_blank"
-                rel="noreferrer"
-                className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs bg-white/10 text-slate-200 hover:bg-white/15"
+              <button
+                type="button"
+                onClick={() => void desktopBridge.openExternal(detail.url)}
+                aria-label="Open on Instagram"
+                className="ct-press flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs bg-white/10 text-slate-200 hover:bg-white/15"
               >
                 <ExternalLink className="w-3.5 h-3.5" />
                 Instagram
-              </a>
+              </button>
             )}
             <button
               type="button"
               onClick={() => void handleRefresh()}
               disabled={busyAction === "refresh"}
-              className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs bg-cyan-400/20 text-cyan-200 border border-cyan-400/40"
+              className="ct-press flex items-center gap-1 px-3 py-1.5 rounded-full text-xs font-medium bg-[#0066cc] hover:bg-[#0071e3] text-white"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${busyAction === "refresh" ? "animate-spin" : ""}`} />
               Refresh

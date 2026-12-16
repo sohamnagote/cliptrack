@@ -341,6 +341,8 @@ export interface ClipperReelRow {
   velocity_24h: number;
   likes: number | null;
   comments: number | null;
+  likes_hidden?: boolean;
+  comments_off?: boolean;
   engagement_rate: number | null;
   trust_score: number;
   trust_grade: string;
@@ -543,6 +545,11 @@ export interface PyWebViewBridge {
   save_file_dialog: (defaultName?: string, fileTypes?: string[]) => Promise<string | null>;
   open_file_dialog: (fileTypes?: string[]) => Promise<string | null>;
   pick_folder_dialog: () => Promise<string | null>;
+  set_titlebar_theme: (theme: "dark" | "light") => Promise<void>;
+  open_external: (url: string) => Promise<boolean>;
+  read_clipboard: () => Promise<string>;
+  open_file: (path: string) => Promise<boolean>;
+  show_in_folder: (path: string) => Promise<boolean>;
 }
 
 declare global {

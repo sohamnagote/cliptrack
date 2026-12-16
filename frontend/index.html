@@ -4,8 +4,24 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>ClipTrack</title>
+    <style>
+      html,
+      body,
+      #root {
+        background-color: #07080b;
+        color: #f2f4f7;
+        margin: 0;
+        height: 100%;
+      }
+      html.light,
+      html.light body,
+      html.light #root {
+        background-color: #f8fafc;
+        color: #0f172a;
+      }
+    </style>
   </head>
-  <body class="bg-[#070B14] text-slate-100 antialiased selection:bg-cyan-400/30">
+  <body class="antialiased selection:bg-teal-500/30">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

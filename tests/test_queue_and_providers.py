@@ -305,3 +305,49 @@ def test_parse_ig_profile_html_and_compact_counts() -> None:
     assert prof.posts_count == 85
     assert prof.biography == "Daily viral edits & clips"
     assert prof.profile_pic_url == "https://cdn.example.com/pic.jpg"
+
+
+@pytest.mark.asyncio
+async def test_session_http_400_unavailable_maps_to_not_found_without_degrading(tmp_path: Path) -> None:
+    from cliptrack.providers.graph_provider import GraphApiProvider
+    from cliptrack.providers.manager import ProviderManager
+    from cliptrack.providers.manual_provider import ManualProvider
+    from cliptrack.providers.session_provider import SessionProvider
+    from cliptrack.providers.ytdlp_provider import YtDlpProvider
+    from cliptrack.secrets_store import KEY_IG_SESSION_COOKIES, SecretsStore
+
+    secrets = SecretsStore(service_name="ClipTrackTest_Unused")
+
+    class _MemSecrets(SecretsStore):
+        def __init__(self) -> None:
+            super().__init__("mem")
+            self._data: dict[str, str] = {}
+
+        def set_secret(self, key: str, value: str) -> None:
+            self._data[key] = value
+
+        def get_secret(self, key: str) -> str | None:
+            return self._data.get(key)
+
+    mem = _MemSecrets()
+    mem.set_json(KEY_IG_SESSION_COOKIES, [{"name": "sessionid", "value": "abc", "domain": ".instagram.com"}])
+    sp = SessionProvider(mem, tmp_path)
+
+    async def _fake_get(*_args: object, **_kwargs: object) -> tuple[int, str, dict[str, str], str]:
+        return 400, '{"message":"Media not found or unavailable","status":"fail"}', {}, "https://www.instagram.com/"
+
+    sp._http_get = _fake_get  # type: ignore[method-assign]
+    mgr = ProviderManager(sp, YtDlpProvider(mem), GraphApiProvider(mem), ManualProvider())
+
+    with pytest.raises(ProviderError) as exc_info:
+        await mgr.fetch_with_fallback("https://www.instagram.com/reel/Dg-hBzwgSZo/")
+    assert exc_info.value.code == ProviderErrorCode.NOT_FOUND
+    assert mgr.health["session"].consecutive_failures == 0
+
+    # Non-retryable PROVIDER_DOWN (e.g., yt-dlp missing view_count) also does not poison provider health
+    mgr._handle_provider_error(
+        "ytdlp",
+        ProviderError(ProviderErrorCode.PROVIDER_DOWN, "missing play_count", provider="ytdlp", retryable=False),
+    )
+    assert mgr.health["ytdlp"].consecutive_failures == 0
+    _ = secrets

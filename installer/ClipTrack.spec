@@ -22,6 +22,7 @@ hiddenimports = (
     + collect_submodules("keyring.backends")
     + collect_submodules("curl_cffi")
     + collect_submodules("websockets")
+    + collect_submodules("openpyxl")
     + ["pystray._win32", "win32timezone", "clr", "pythonnet", "webview.platforms.edgechromium"]
 )
 

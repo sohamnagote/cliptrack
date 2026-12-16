@@ -11,6 +11,17 @@ __pycache__/
 # Frontend dependencies & build output
 frontend/node_modules/
 frontend/dist/
+frontend/dist-mobile/
+
+# Mobile / Android artifacts & local keystores
+mobile/.gradle/
+mobile/build/
+mobile/app/build/
+mobile/local.properties
+*.jks
+*.keystore
+keystore.properties
+baseline/
 
 # PyInstaller & Inno Setup build outputs
 build/
@@ -25,6 +36,7 @@ dist/
 *.sqlite3
 .env
 .env.*
+!frontend/.env.mobile
 
 # Logs & OS artifacts
 *.log

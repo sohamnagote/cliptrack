@@ -1,3 +1,4 @@
+import { m } from "framer-motion";
 import {
   BarChart3,
   Film,
@@ -46,88 +47,105 @@ export function TitleBar({
   const isRunning = sync?.is_running ?? false;
 
   return (
-    <header className="min-h-14 shrink-0 px-3 sm:px-4 py-1.5 flex items-center justify-between gap-2 border-b border-white/10 bg-white/[0.04] backdrop-blur-2xl select-none">
-      {/* Left: Brand + Navigation */}
-      <div className="flex items-center gap-3 sm:gap-5 flex-1 min-w-0">
-        <div className="hidden sm:flex items-center gap-2 shrink-0">
-          <div className="w-7 h-7 rounded-xl bg-cyan-400/20 border border-cyan-300/40 flex items-center justify-center shadow-[0_0_16px_rgba(34,211,238,0.25)]">
-            <div className="w-2.5 h-2.5 rounded-sm bg-cyan-300 rotate-45" />
+    <header className="shrink-0 py-2 overflow-y-auto ct-scroll-main border-b border-[#E0E0E0] dark:border-white/10 bg-white dark:bg-[#0B0B0D] select-none">
+      <div className="ct-container flex items-center justify-between gap-3">
+        {/* Left: Brand + Navigation */}
+        <div className="flex items-center gap-4 min-w-0">
+          <div className="flex items-center gap-2 shrink-0">
+            <div className="w-7 h-7 rounded-xl bg-[#0066cc]/12 border border-[#0066cc]/30 flex items-center justify-center">
+              <div className="w-2.5 h-2.5 rounded-[2px] bg-[#0066cc] dark:bg-[#2997ff] rotate-45" />
+            </div>
+            <span className="font-semibold tracking-tight text-sm text-[#1D1D1F] dark:text-white">
+              ClipTrack
+            </span>
           </div>
-          <span className="font-semibold tracking-tight text-sm text-slate-900 dark:text-white">
-            ClipTrack
-          </span>
+
+          {/* Navigation segmented bar: collapses to icons with tooltips below 1100px */}
+          <nav
+            aria-label="Primary navigation"
+            className="flex items-center gap-0.5 p-1 rounded-xl bg-black/[0.04] dark:bg-white/[0.04] border border-black/[0.06] dark:border-white/[0.08]"
+          >
+            {NAV_ITEMS.map((item) => {
+              const Icon = item.icon;
+              const active = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => onSelectTab(item.id)}
+                  title={item.label}
+                  aria-label={item.label}
+                  className={`ct-press relative shrink-0 flex items-center gap-1.5 px-3 min-h-[32px] rounded-full text-xs font-medium transition-colors duration-150 ${
+                    active
+                      ? "text-white"
+                      : "text-[#6E6E73] dark:text-[#98A2B3] hover:text-[#1D1D1F] dark:hover:text-white"
+                  }`}
+                >
+                  {active && (
+                    <m.span
+                      layoutId="nav-active-pill"
+                      transition={{ type: "spring", stiffness: 420, damping: 26, mass: 0.9 }}
+                      className="absolute inset-0 rounded-full bg-[#0066cc] dark:bg-[#0071e3] -z-10"
+                    />
+                  )}
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                  <span className="hidden min-[1100px]:inline">{item.label}</span>
+                  {item.id === "reels" && (health?.needs_manual_count ?? 0) > 0 && (
+                    <span className="ml-0.5 px-1.5 py-0.2 rounded-full text-[10px] font-semibold bg-amber-500/20 text-amber-700 dark:text-amber-300 tabular-nums">
+                      {health?.needs_manual_count}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
         </div>
 
-        {/* Navigation pills */}
-        <nav className="flex items-center gap-1 p-1 rounded-2xl bg-black/10 dark:bg-white/[0.05] border border-white/10 overflow-x-auto max-w-full">
-          {NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            const active = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => onSelectTab(item.id)}
-                className={`relative shrink-0 flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-medium transition-all duration-150 ${
-                  active
-                    ? "bg-cyan-400/20 text-cyan-700 dark:text-cyan-200 border border-cyan-400/40 shadow-[0_0_18px_rgba(34,211,238,0.16)]"
-                    : "text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-white/10 border border-transparent"
-                }`}
-              >
-                <Icon className="w-3.5 h-3.5" />
-                <span className="hidden md:inline">{item.label}</span>
-                {item.id === "reels" && (health?.needs_manual_count ?? 0) > 0 && (
-                  <span className="ml-0.5 px-1.5 py-0.2 rounded-full text-[10px] font-semibold bg-amber-400/25 text-amber-300 border border-amber-400/40 tabular-nums">
-                    {health?.needs_manual_count}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </nav>
-      </div>
-
-      {/* Right: Sync status + Controls */}
-      <div className="flex items-center gap-2 shrink-0">
-        <div className="hidden lg:flex items-center gap-2 px-3 py-1 rounded-full bg-white/[0.05] border border-white/10 text-[11px] text-slate-400">
-          <span
-            className={`w-2 h-2 rounded-full ${
-              paused
-                ? "bg-amber-400"
+        {/* Right: Sync status + Pause Tracking + Refresh */}
+        <div className="flex items-center gap-2 shrink-0">
+          <div className="hidden lg:flex items-center gap-2 px-2.5 py-1 rounded-lg bg-black/[0.04] dark:bg-white/[0.04] border border-black/[0.05] dark:border-white/[0.06] text-[11px] text-[#475569] dark:text-[#98A2B3]">
+            <span
+              className={`w-2 h-2 rounded-full ${
+                paused
+                  ? "bg-amber-400"
+                  : isRunning
+                    ? "bg-teal-400 animate-pulse"
+                    : sync?.last_error
+                      ? "bg-rose-400"
+                      : "bg-emerald-400"
+              }`}
+            />
+            <span className="tabular-nums whitespace-nowrap">
+              {paused
+                ? "Tracking paused"
                 : isRunning
-                  ? "bg-cyan-400 animate-pulse"
-                  : sync?.last_error
-                    ? "bg-rose-400"
-                    : "bg-emerald-400"
-            }`}
-          />
-          <span className="tabular-nums">
-            {paused
-              ? "Paused"
-              : isRunning
-                ? "Syncing..."
-                : `Updated ${formatRelativeTime(sync?.last_run_at ?? null)}`}
-          </span>
+                  ? "Syncing..."
+                  : `Updated ${formatRelativeTime(sync?.last_run_at ?? null)}`}
+            </span>
+          </div>
+
+          <button
+            type="button"
+            onClick={onTogglePause}
+            title={paused ? "Resume automatic tracking" : "Pause automatic tracking"}
+            aria-label={paused ? "Resume automatic tracking" : "Pause automatic tracking"}
+            className="ct-press inline-flex items-center gap-1.5 px-2.5 min-h-[30px] rounded-lg text-xs font-medium text-[#475569] dark:text-[#98A2B3] hover:text-[#0F172A] dark:hover:text-[#F2F4F7] bg-black/[0.04] dark:bg-white/[0.05] border border-black/[0.06] dark:border-white/[0.08] transition-colors"
+          >
+            {paused ? <Play className="w-3.5 h-3.5 text-emerald-400" /> : <Pause className="w-3.5 h-3.5" />}
+            <span className="hidden sm:inline">{paused ? "Resume" : "Pause"}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onRefreshAll}
+            title="Refresh all active reels now (Ctrl+R)"
+            aria-label="Refresh all active reels now"
+            className="ct-press inline-flex items-center gap-1.5 px-4 min-h-[32px] rounded-full text-xs font-medium text-white bg-[#0066cc] hover:bg-[#0071e3] transition-colors"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${isRunning ? "animate-spin" : ""}`} />
+            <span className="hidden sm:inline">Refresh</span>
+          </button>
         </div>
-
-        <button
-          type="button"
-          onClick={onTogglePause}
-          title={paused ? "Resume background tracking" : "Pause background tracking"}
-          className="p-1.5 rounded-xl text-slate-400 hover:text-white hover:bg-white/10 transition-colors"
-        >
-          {paused ? <Play className="w-3.5 h-3.5 text-emerald-400" /> : <Pause className="w-3.5 h-3.5" />}
-        </button>
-
-        <button
-          type="button"
-          onClick={onRefreshAll}
-          title="Refresh all active reels now"
-          className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-medium text-cyan-300 bg-cyan-400/10 hover:bg-cyan-400/20 border border-cyan-400/30 transition-colors"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${isRunning ? "animate-spin" : ""}`} />
-          <span className="hidden sm:inline">Refresh</span>
-        </button>
       </div>
     </header>
   );

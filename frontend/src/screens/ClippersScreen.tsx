@@ -4,7 +4,6 @@ import {
   ArrowLeft,
   BadgeCheck,
   CheckCircle2,
-  Download,
   ExternalLink,
   Eye,
   Film,
@@ -18,7 +17,8 @@ import {
   Trash2,
   Users,
 } from "lucide-react";
-import { api, downloadTextAsCsv } from "../api/client";
+import { api, desktopBridge } from "../api/client";
+import { ExportSplitButton } from "../components/ExportSplitButton";
 import { TimeRangeBar } from "../components/TimeRangeBar";
 import type { ClipperDetailResponse, ClipperItem } from "../types";
 import {
@@ -245,44 +245,7 @@ export function ClippersScreen({
     }
   };
 
-  const exportCsv = () => {
-    const header = [
-      "Clipper",
-      "Handles",
-      "Followers",
-      "Following",
-      "Posts",
-      "Trust Score",
-      "Trust Grade",
-      "Engagement Rate",
-      "Custom CPM",
-      "Reels",
-      "Gained Views",
-      "Current Views",
-      "Payout Owed",
-    ];
-    const rows = clippers.map((c) => [
-      `"${c.display_name.replace(/"/g, '""')}"`,
-      `"${c.accounts.map((a) => "@" + a.instagram_username).join(" ")}"`,
-      c.profile?.followers_count ?? "",
-      c.profile?.following_count ?? "",
-      c.profile?.posts_count ?? "",
-      c.trust?.score ?? "",
-      `"${c.trust?.grade ?? ""}"`,
-      c.trust?.engagement_rate !== null && c.trust?.engagement_rate !== undefined
-        ? `${(c.trust.engagement_rate * 100).toFixed(2)}%`
-        : "",
-      c.custom_cpm_rate ?? "",
-      c.reel_count,
-      c.gained_views,
-      c.current_views,
-      c.payout_owed,
-    ]);
-    void downloadTextAsCsv(
-      "cliptrack-clippers.csv",
-      [header.join(","), ...rows.map((r) => r.join(","))].join("\n")
-    );
-  };
+  // Exports handled by ExportSplitButton (/api/export)
 
   if (selectedId !== null && detail) {
     const prof = detail.profile;
@@ -366,21 +329,20 @@ export function ClippersScreen({
               type="button"
               disabled={refreshingProfile || detail.accounts.length === 0}
               onClick={() => void handleRefreshProfile(detail.id)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-cyan-400/15 hover:bg-cyan-400/25 disabled:opacity-50 text-cyan-100 border border-cyan-400/35"
+              className="ct-press inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-medium bg-[#0066cc] hover:bg-[#0071e3] disabled:opacity-50 text-white"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${refreshingProfile ? "animate-spin" : ""}`} />
               {refreshingProfile ? "Syncing Profile..." : "Refresh Profile"}
             </button>
             {igUrl && (
-              <a
-                href={igUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs bg-white/5 hover:bg-white/10 text-slate-200 border border-white/10"
+              <button
+                type="button"
+                onClick={() => void desktopBridge.openExternal(igUrl)}
+                className="ct-press inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs bg-white/5 hover:bg-white/10 text-slate-200 border border-white/10"
               >
                 <ExternalLink className="w-3.5 h-3.5" />
                 Open Instagram
-              </a>
+              </button>
             )}
             {detail.graph_status.connected && !detail.graph_status.reconnect_needed ? (
               <div className="flex items-center gap-2">
@@ -415,7 +377,7 @@ export function ClippersScreen({
         </div>
 
         {(oauthMsg || profileNotice) && (
-          <div className="px-4 py-2.5 rounded-2xl bg-cyan-400/10 border border-cyan-400/30 text-xs text-cyan-100">
+          <div className="px-4 py-2.5 rounded-2xl bg-[#0066cc]/10 border border-[#0066cc]/30 text-xs font-medium text-[#0066cc] dark:text-[#2997ff]">
             {profileNotice ?? oauthMsg}
           </div>
         )}
@@ -590,7 +552,19 @@ export function ClippersScreen({
                       <td className="py-2.5 px-3 text-right font-medium text-white">{r.current_views.toLocaleString()}</td>
                       <td className="py-2.5 px-3 text-right font-medium text-cyan-300">+{r.gained_views.toLocaleString()}</td>
                       <td className="py-2.5 px-3 text-right text-slate-300">
-                        {r.likes !== null ? r.likes.toLocaleString() : "—"} / {r.comments !== null ? r.comments.toLocaleString() : "—"}
+                        <div>
+                          {r.likes !== null ? r.likes.toLocaleString() : "—"} / {r.comments !== null ? r.comments.toLocaleString() : "—"}
+                        </div>
+                        {(r.likes_hidden || r.comments_off) && (
+                          <div className="text-[10px] text-[#6E6E73] dark:text-slate-400">
+                            {[
+                              r.likes_hidden ? "Likes hidden" : null,
+                              r.comments_off ? "Comments off" : null,
+                            ]
+                              .filter(Boolean)
+                              .join(" · ")}
+                          </div>
+                        )}
                       </td>
                       <td className="py-2.5 px-3 text-right text-slate-300">
                         {r.engagement_rate !== null ? `${(r.engagement_rate * 100).toFixed(2)}%` : "—"}
@@ -601,15 +575,15 @@ export function ClippersScreen({
                         </span>
                       </td>
                       <td className="py-2.5 px-4 text-right">
-                        <a
-                          href={r.url}
-                          target="_blank"
-                          rel="noreferrer"
+                        <button
+                          type="button"
+                          onClick={() => void desktopBridge.openExternal(r.url)}
+                          aria-label={`Open ${r.shortcode} on Instagram`}
                           title="Open on Instagram"
-                          className="inline-flex p-1.5 rounded-lg bg-white/5 hover:bg-white/15 text-cyan-300"
+                          className="ct-press inline-flex p-1.5 rounded-lg bg-white/5 hover:bg-white/15 text-teal-300"
                         >
                           <ExternalLink className="w-3.5 h-3.5" />
-                        </a>
+                        </button>
                       </td>
                     </tr>
                   ))}
@@ -643,14 +617,7 @@ export function ClippersScreen({
               <span>Select all</span>
             </label>
           )}
-          <button
-            type="button"
-            onClick={exportCsv}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs bg-white/5 hover:bg-white/10 text-slate-200 border border-white/10"
-          >
-            <Download className="w-3.5 h-3.5" />
-            Export CSV
-          </button>
+          <ExportSplitButton scope="clippers" rangeExpr={rangeExpr} />
           <button
             type="button"
             onClick={openCreate}
@@ -665,7 +632,7 @@ export function ClippersScreen({
       {error ? (
         <div className="glass-panel p-6 text-xs text-rose-300">{error}</div>
       ) : loading && clippers.length === 0 ? (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(280px,1fr))] gap-4">
           {Array.from({ length: 3 }).map((_, i) => (
             <div key={i} className="h-48 glass-panel animate-pulse" />
           ))}
@@ -686,7 +653,7 @@ export function ClippersScreen({
           </button>
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(280px,1fr))] gap-4">
           {clippers.map((cl) => {
             const isSelected = selectedSet.has(cl.id);
             return (
@@ -709,90 +676,97 @@ export function ClippersScreen({
                   isSelected ? "ring-1 ring-cyan-400/70 bg-cyan-400/10" : ""
                 }`}
               >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-start gap-2.5 min-w-0">
-                    <div
-                      className="pt-0.5"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setSelection((prev) =>
-                          applySelectionClick(prev, orderedIds, cl.id, {
-                            shiftKey: e.shiftKey,
-                            ctrlOrMetaKey: e.ctrlKey || e.metaKey,
-                          })
-                        );
-                      }}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={isSelected}
-                        onChange={() => {}}
-                        aria-label={`Select ${cl.display_name}`}
-                        className="accent-cyan-400 rounded cursor-pointer"
-                      />
-                    </div>
-                    <div className="flex items-start gap-2.5 min-w-0">
+                <div className="space-y-2.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                      <div
+                        className="pt-0.5 shrink-0"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setSelection((prev) =>
+                            applySelectionClick(prev, orderedIds, cl.id, {
+                              shiftKey: e.shiftKey,
+                              ctrlOrMetaKey: e.ctrlKey || e.metaKey,
+                            })
+                          );
+                        }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={isSelected}
+                          onChange={() => {}}
+                          aria-label={`Select ${cl.display_name}`}
+                          className="accent-[#0066cc] rounded cursor-pointer"
+                        />
+                      </div>
                       {cl.profile?.profile_pic_url ? (
                         <img
                           src={cl.profile.profile_pic_url}
                           alt={cl.display_name}
-                          className="w-9 h-9 rounded-xl object-cover border border-white/15 bg-white/10 shrink-0"
+                          className="w-9 h-9 rounded-xl object-cover border border-[#E0E0E0] dark:border-white/15 bg-black/5 dark:bg-white/10 shrink-0"
                         />
                       ) : (
-                        <div className="w-9 h-9 rounded-xl bg-cyan-400/15 border border-cyan-400/30 flex items-center justify-center text-xs font-bold text-cyan-200 shrink-0">
+                        <div className="w-9 h-9 rounded-xl bg-[#0066cc]/12 border border-[#0066cc]/30 flex items-center justify-center text-xs font-bold text-[#0066cc] dark:text-[#2997ff] shrink-0">
                           {cl.display_name.slice(0, 2).toUpperCase()}
                         </div>
                       )}
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5">
-                          <h3 className="text-sm font-semibold text-white truncate">{cl.display_name}</h3>
-                          {cl.profile?.is_verified && <BadgeCheck className="w-3.5 h-3.5 text-cyan-400 shrink-0" />}
-                          {cl.auto_created && (
-                            <span className="px-1.5 py-0.2 rounded-full text-[9px] bg-cyan-400/15 text-cyan-200 border border-cyan-400/30 shrink-0">
-                              Auto
-                            </span>
-                          )}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <h3 className="text-sm font-semibold text-[#1D1D1F] dark:text-white truncate">{cl.display_name}</h3>
+                          {cl.profile?.is_verified && <BadgeCheck className="w-3.5 h-3.5 text-[#0066cc] dark:text-[#2997ff] shrink-0" />}
                         </div>
-                        <p className="text-xs text-slate-400 mt-0.5 truncate">
+                        <p className="text-xs text-[#6E6E73] dark:text-slate-400 mt-0.5 truncate">
                           {cl.accounts.length > 0
                             ? cl.accounts.map((a) => `@${a.instagram_username}`).join(", ")
                             : "No Instagram handles"}
                         </p>
                       </div>
                     </div>
+
+                    <div className="flex items-center gap-0.5 shrink-0" onClick={(e) => e.stopPropagation()}>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedId(cl.id)}
+                        title="View Profile & Trust Score"
+                        aria-label={`View profile for ${cl.display_name}`}
+                        className="p-1.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 text-[#0066cc] dark:text-[#2997ff]"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openEdit(cl)}
+                        aria-label={`Edit ${cl.display_name}`}
+                        className="p-1.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 text-[#6E6E73] dark:text-slate-400 hover:text-[#1D1D1F] dark:hover:text-white"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDeleteReelsToo(false);
+                          setDeleteTargets([cl.id]);
+                        }}
+                        aria-label={`Delete ${cl.display_name}`}
+                        className="p-1.5 rounded-lg hover:bg-rose-500/15 text-[#6E6E73] dark:text-slate-400 hover:text-rose-500 dark:hover:text-rose-300"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
-                  <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
+
+                  <div className="flex items-center gap-2 flex-wrap">
                     <span
                       title={cl.trust?.summary}
-                      className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border tabular-nums ${trustBadgeStyle(cl.trust?.score ?? 0)}`}
+                      className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold border tabular-nums ${trustBadgeStyle(cl.trust?.score ?? 0)}`}
                     >
                       {cl.trust?.score ?? "—"} Trust
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => setSelectedId(cl.id)}
-                      title="View Profile & Trust Score"
-                      className="p-1.5 rounded-lg hover:bg-white/10 text-cyan-300"
-                    >
-                      <Eye className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => openEdit(cl)}
-                      className="p-1.5 rounded-lg hover:bg-white/10 text-slate-400 hover:text-white"
-                    >
-                      <Pencil className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setDeleteReelsToo(false);
-                        setDeleteTargets([cl.id]);
-                      }}
-                      className="p-1.5 rounded-lg hover:bg-rose-500/20 text-slate-400 hover:text-rose-300"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                    {cl.auto_created && (
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-[#0066cc]/10 text-[#0066cc] dark:text-[#2997ff] border border-[#0066cc]/25 shrink-0">
+                        Auto
+                      </span>
+                    )}
                   </div>
                 </div>
 

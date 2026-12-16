@@ -692,6 +692,42 @@ class SessionProvider:
                 provider=self.name,
                 retryable=False,
             )
+        if status_code == 400:
+            body_lower = body.lower()
+            if "challenge" in body_lower or "checkpoint" in body_lower:
+                raise ProviderError(
+                    ProviderErrorCode.CHECKPOINT_REQUIRED,
+                    "Instagram checkpoint required on burner account.",
+                    provider=self.name,
+                    retryable=False,
+                )
+            if "login" in body_lower or "require_login" in body_lower:
+                raise ProviderError(
+                    ProviderErrorCode.AUTH_FAILED,
+                    "Instagram login required on burner session.",
+                    provider=self.name,
+                    retryable=False,
+                )
+            if "private" in body_lower:
+                raise ProviderError(
+                    ProviderErrorCode.PRIVATE_ACCOUNT,
+                    "Reel belongs to a private account.",
+                    provider=self.name,
+                    retryable=False,
+                )
+            if "not found" in body_lower or "unavailable" in body_lower or "deleted" in body_lower:
+                raise ProviderError(
+                    ProviderErrorCode.NOT_FOUND,
+                    "Reel not found or unavailable on Instagram.",
+                    provider=self.name,
+                    retryable=False,
+                )
+            raise ProviderError(
+                ProviderErrorCode.PROVIDER_DOWN,
+                "Instagram API returned HTTP 400 for this reel.",
+                provider=self.name,
+                retryable=False,
+            )
         if status_code >= 400:
             raise ProviderError(
                 ProviderErrorCode.PROVIDER_DOWN,

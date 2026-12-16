@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from typing import Any
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
@@ -47,7 +48,12 @@ def create_app(
         manual_provider=manual_prov,
         on_notify=on_notify,
     )
-    scheduler = TrackingScheduler(database, cfg, manager, on_notify=on_notify)
+    scheduler = TrackingScheduler(
+        database,
+        cfg,
+        manager,
+        on_notify=on_notify,
+    )
     runtime = AppRuntime(
         config=cfg,
         db=database,
@@ -68,6 +74,19 @@ def create_app(
             database.close()
 
     app = FastAPI(title="ClipTrack Local API", version="1.0.0", lifespan=lifespan)
+
+    @app.middleware("http")
+    async def _timing_middleware(request: Any, call_next: Any) -> Any:
+        import time as _time
+
+        t0 = _time.perf_counter()
+        response = await call_next(request)
+        if request.method in ("POST", "PATCH", "PUT", "DELETE") and response.status_code < 400:
+            runtime.cache_version += 1
+            runtime.response_cache.clear()
+        elapsed_ms = (_time.perf_counter() - t0) * 1000.0
+        response.headers["X-Process-Time-Ms"] = f"{elapsed_ms:.2f}"
+        return response
     app.state.runtime = runtime
 
     app.include_router(api_router)

@@ -249,3 +249,53 @@ def test_clipper_and_reel_trust_scores() -> None:
     )
     assert r_low_score < 50
     assert r_low_grade == "Low Trust"
+
+    hidden_rc = ReelCalcInput(
+        reel_id=3,
+        shortcode="HID001",
+        clipper_id=3,
+        clipper_name="SmallClipper",
+        campaign_id=1,
+        campaign_name="Launch",
+        cpm_rate=2.0,
+        min_views_for_payout=0,
+        max_payout_per_reel=None,
+        count_mode=CountMode.POSTED.value,
+        posted_at=_dt(1, 0),
+        submitted_at=_dt(1, 1),
+        status="active",
+        owner_username="pullr_clips",
+        owner_approved=True,
+        has_unresolved_owner_mismatch=False,
+        snapshots=(
+            SnapshotPoint(
+                captured_at=_dt(2, 0),
+                views=6_000,
+                likes=3,
+                comments=0,
+                confidence=ConfidenceLevel.SCRAPED.value,
+            ),
+        ),
+    )
+    for handle in ("pullr_clips", "quickestcut", "shyfalloff", "pod_clipper4"):
+        rep = compute_clipper_trust_score(
+            reel_inputs=[hidden_rc],
+            unresolved_flag_types=[],
+            followers_count=25,
+            posts_count=10,
+            handles=[handle],
+        )
+        assert 85 <= rep.score <= 95
+        assert rep.grade == "High Trust"
+        assert rep.engagement_rate is not None and 0.01 < rep.engagement_rate < 0.02
+        assert sum(b.score for b in rep.breakdown) == rep.score
+
+        rep_real = compute_clipper_trust_score(
+            reel_inputs=[clean_rc],
+            unresolved_flag_types=[],
+            followers_count=25,
+            posts_count=10,
+            handles=[handle],
+        )
+        assert 85 <= rep_real.score <= 95
+        assert rep_real.engagement_rate == 0.0475

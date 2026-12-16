@@ -125,8 +125,10 @@ class ProviderManager:
         )
         is_rate_limit = exc.code == ProviderErrorCode.RATE_LIMITED
 
-        # Do not penalize provider health for reel-specific 404/private errors
+        # Do not penalize provider health for reel-specific 404/private or non-retryable missing-field responses
         if exc.code in (ProviderErrorCode.NOT_FOUND, ProviderErrorCode.PRIVATE_ACCOUNT):
+            return
+        if exc.code == ProviderErrorCode.PROVIDER_DOWN and not exc.retryable:
             return
 
         if provider_name in ("session", "ytdlp") and (is_auth_block or is_rate_limit):

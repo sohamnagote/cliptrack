@@ -2,17 +2,22 @@ import { useCallback, useEffect, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Database,
   FlaskConical,
   KeyRound,
   LogIn,
   LogOut,
+  Moon,
   RotateCcw,
   Save,
-  ShieldAlert,
+  Sun,
   Trash2,
 } from "lucide-react";
 import { api, desktopBridge } from "../api/client";
+import { pushToast } from "../components/ToastHost";
+import { useMotionPreferences, usePerfDegradation } from "../motion/settings";
 import type {
   AppSettings,
   BackupEntry,
@@ -50,6 +55,9 @@ export function SettingsScreen({ theme, onChangeTheme, onDataChanged }: Settings
   const [backups, setBackups] = useState<BackupEntry[]>([]);
   const [trash, setTrash] = useState<TrashReelItem[]>([]);
   const [purgeConfirmIds, setPurgeConfirmIds] = useState<number[] | null>(null);
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [motionPrefs, setMotionPrefs] = useMotionPreferences();
+  const perfState = usePerfDegradation();
   const [statusMsg, setStatusMsg] = useState<{ text: string; tone: "info" | "success" | "error" } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
@@ -71,8 +79,8 @@ export function SettingsScreen({ theme, onChangeTheme, onDataChanged }: Settings
     return <div className="h-64 glass-panel animate-pulse" />;
   }
 
-  const handleSaveSettings = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSaveSettings = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
     setBusy("save");
     setStatusMsg(null);
     try {
@@ -95,7 +103,7 @@ export function SettingsScreen({ theme, onChangeTheme, onDataChanged }: Settings
   const handleBurnerLogin = async () => {
     setBusy("burner");
     setStatusMsg({
-      text: "Opening Instagram login window. Sign in with your BURNER account — ClipTrack will capture and validate the session automatically...",
+      text: "Opening Instagram login window. Sign in with your burner account...",
       tone: "info",
     });
     try {
@@ -103,7 +111,7 @@ export function SettingsScreen({ theme, onChangeTheme, onDataChanged }: Settings
       await load();
       const uname = res.session_status.username ? `@${res.session_status.username}` : `user ${res.session_status.ds_user_id ?? ""}`;
       setStatusMsg({
-        text: `Burner login validated (${uname}) and saved securely in Windows Credential Locker.`,
+        text: `Burner login validated (${uname}) and saved in Windows Credential Locker.`,
         tone: "success",
       });
       onDataChanged();
@@ -116,15 +124,12 @@ export function SettingsScreen({ theme, onChangeTheme, onDataChanged }: Settings
 
   const handleValidateSession = async () => {
     setBusy("validate");
-    setStatusMsg({ text: "Validating burner session against Instagram...", tone: "info" });
+    setStatusMsg({ text: "Validating burner session...", tone: "info" });
     try {
       const res = await api.burnerValidate();
       await load();
       const uname = res.session_status.username ? `@${res.session_status.username}` : `user ${res.session_status.ds_user_id ?? ""}`;
-      setStatusMsg({
-        text: `Session validated live! Active burner account: ${uname}.`,
-        tone: "success",
-      });
+      setStatusMsg({ text: `Session active: ${uname}.`, tone: "success" });
       onDataChanged();
     } catch (err) {
       await load();
@@ -147,7 +152,7 @@ export function SettingsScreen({ theme, onChangeTheme, onDataChanged }: Settings
     await api.saveMetaCredentials(metaAppId, metaAppSecret);
     setMetaAppSecret("");
     await load();
-    setStatusMsg({ text: "Meta App credentials saved to Windows Credential Locker.", tone: "success" });
+    setStatusMsg({ text: "Meta credentials saved.", tone: "success" });
   };
 
   const handleTestProvider = async (provider: "session" | "ytdlp" | "graph") => {
@@ -164,14 +169,22 @@ export function SettingsScreen({ theme, onChangeTheme, onDataChanged }: Settings
     const dest = await desktopBridge.saveFileDialog("cliptrack-backup.db");
     if (!dest) return;
     await api.exportBackup(dest);
-    setStatusMsg({ text: `Exported database backup to ${dest}`, tone: "success" });
+    pushToast({
+      tone: "success",
+      title: "Database backup saved",
+      detail: dest,
+      actionLabel: "Open file",
+      onAction: () => void desktopBridge.openFile(dest),
+      secondaryLabel: "Show in folder",
+      onSecondary: () => void desktopBridge.showInFolder(dest),
+    });
   };
 
   const handleRestoreBackup = async () => {
     const src = await desktopBridge.openFileDialog();
     if (!src) return;
     await api.restoreBackup(src);
-    setStatusMsg({ text: "Database restored (previous DB safety-backed up).", tone: "success" });
+    setStatusMsg({ text: "Database restored.", tone: "success" });
     onDataChanged();
     await load();
   };
@@ -183,7 +196,7 @@ export function SettingsScreen({ theme, onChangeTheme, onDataChanged }: Settings
       setStatusMsg({
         text:
           res.reels > 0
-            ? `Loaded ${res.campaigns} demo campaigns, ${res.clippers} clippers, ${res.reels} reels, and ${res.snapshots} snapshots.`
+            ? `Loaded ${res.campaigns} campaigns, ${res.clippers} clippers, and ${res.reels} reels.`
             : "Demo data already loaded.",
         tone: "success",
       });
@@ -194,328 +207,202 @@ export function SettingsScreen({ theme, onChangeTheme, onDataChanged }: Settings
   };
 
   return (
-    <div className="space-y-5 pb-8">
+    <div className="max-w-[960px] mx-auto space-y-4 pb-10">
       {statusMsg && (
         <div
-          className={`px-4 py-2.5 rounded-2xl border text-xs ${
+          className={`px-4 py-2.5 rounded-xl border text-xs ${
             statusMsg.tone === "error"
-              ? "bg-rose-500/15 border-rose-400/40 text-rose-100"
+              ? "bg-rose-500/10 border-rose-500/30 text-rose-500 dark:text-rose-300"
               : statusMsg.tone === "success"
-                ? "bg-emerald-500/15 border-emerald-400/40 text-emerald-100"
-                : "bg-cyan-400/10 border-cyan-400/35 text-cyan-100"
+                ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-600 dark:text-emerald-300"
+                : "bg-[#0A84FF]/10 border-[#0A84FF]/30 text-[#0071E3] dark:text-[#64B5FF]"
           }`}
         >
           {statusMsg.text}
         </div>
       )}
 
-      {/* Burner Account Login + Prominent Warning */}
+      {/* Appearance & Motion */}
       <div className="glass-panel p-5 space-y-4">
-        <div className="p-3.5 rounded-2xl bg-amber-500/15 border border-amber-400/40 flex items-center gap-3">
-          <ShieldAlert className="w-5 h-5 text-amber-300 shrink-0" />
-          <div className="text-xs text-amber-100">
-            <span className="font-semibold">Use a burner account. Never your main account.</span>{" "}
-            Cookies are stored encrypted in Windows Credential Locker (DPAPI). Passwords are never requested or stored.
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center justify-between gap-4">
           <div>
-            <h3 className="text-sm font-semibold text-white">SessionProvider (Burner Instagram Cookies)</h3>
-            <p className="text-xs text-slate-400 mt-0.5">
-              Status:{" "}
-              {data.session_status.logged_in ? (
-                <span className="text-emerald-300 font-medium">
-                  {data.session_status.validated ? "Validated" : "Connected"} (
-                  {data.session_status.username ? `@${data.session_status.username}` : `user ${data.session_status.ds_user_id ?? "active"}`}
-                  {" · "}
-                  {data.session_status.cookie_count} cookies)
-                </span>
-              ) : (
-                <span className="text-rose-300 font-medium">Not logged in</span>
-              )}{" "}
-              · {data.ytdlp_status}
+            <h3 className="text-sm font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]">Appearance</h3>
+            <p className="text-xs text-[#6E6E73] dark:text-[#8E8E93] mt-0.5">
+              Dark smoked glass (#07080B) by default, or Light mode.
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1 p-1 rounded-xl bg-black/[0.05] dark:bg-white/[0.06] border border-black/[0.06] dark:border-white/[0.08]">
             <button
               type="button"
-              onClick={() => void handleBurnerLogin()}
-              disabled={busy === "burner" || busy === "validate"}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-cyan-400/20 hover:bg-cyan-400/30 text-cyan-100 border border-cyan-400/40"
+              onClick={() => onChangeTheme("dark")}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+                theme === "dark"
+                  ? "bg-white dark:bg-white/[0.15] text-[#1D1D1F] dark:text-white shadow-sm"
+                  : "text-[#6E6E73] dark:text-[#8E8E93] hover:text-[#1D1D1F] dark:hover:text-white"
+              }`}
             >
-              <LogIn className="w-3.5 h-3.5" />
-              {busy === "burner" ? "Waiting for login..." : "Log in with Burner Account"}
+              <Moon className="w-3.5 h-3.5" />
+              Dark
             </button>
-            {data.session_status.logged_in && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => void handleValidateSession()}
-                  disabled={busy === "validate" || busy === "burner"}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-200 border border-emerald-400/35"
-                >
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  {busy === "validate" ? "Validating..." : "Validate Session"}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleBurnerLogout()}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs bg-white/5 hover:bg-white/10 text-slate-300 border border-white/10"
-                >
-                  <LogOut className="w-3.5 h-3.5" />
-                  Clear Session
-                </button>
-              </>
-            )}
+            <button
+              type="button"
+              onClick={() => onChangeTheme("light")}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+                theme === "light"
+                  ? "bg-white text-[#1D1D1F] shadow-sm"
+                  : "text-[#6E6E73] dark:text-[#8E8E93] hover:text-[#1D1D1F] dark:hover:text-white"
+              }`}
+            >
+              <Sun className="w-3.5 h-3.5" />
+              Light
+            </button>
           </div>
         </div>
-      </div>
 
-      {/* Provider Diagnostics ("Provider test" button per provider) */}
-      <div className="glass-panel p-5 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h3 className="text-sm font-semibold text-white">Provider Diagnostics & Test</h3>
-            <p className="text-xs text-slate-400">
-              Fetches one public reel directly and reports latency, view count, and exact typed errors.
-            </p>
+        <div className="pt-3 border-t border-black/[0.06] dark:border-white/[0.08] flex flex-wrap items-center justify-between gap-4 text-xs">
+          <div className="flex items-center gap-2">
+            <span className="text-[#6E6E73] dark:text-[#8E8E93]">Motion:</span>
+            <div className="flex items-center gap-1 p-0.5 rounded-lg bg-black/[0.05] dark:bg-white/[0.06]">
+              {(["full", "reduced", "off"] as const).map((mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => setMotionPrefs({ motion: mode })}
+                  className={`px-2.5 py-1 rounded-full capitalize ${
+                    motionPrefs.motion === mode
+                      ? "bg-[#0066cc] text-white font-medium"
+                      : "text-[#6E6E73] dark:text-[#8E8E93]"
+                  }`}
+                >
+                  {mode}
+                </button>
+              ))}
+            </div>
           </div>
-          <input
-            value={testUrl}
-            onChange={(e) => setTestUrl(e.target.value)}
-            className="glass-input px-3 py-1.5 text-xs text-white w-80"
-            placeholder="https://www.instagram.com/reel/Chunk8-jurw/"
-          />
-        </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-          {(["session", "ytdlp", "graph"] as const).map((prov) => {
-            const tr = testResults[prov];
-            const health = data.provider_health[prov];
-            return (
-              <div key={prov} className="p-3.5 rounded-2xl bg-white/[0.04] border border-white/10 space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-white capitalize">
-                    {prov === "ytdlp" ? "yt-dlp" : prov === "graph" ? "Graph API" : "Session HTTP"}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => void handleTestProvider(prov)}
-                    disabled={busy === `test_${prov}`}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-[11px] bg-cyan-400/15 text-cyan-200 border border-cyan-400/30"
-                  >
-                    <FlaskConical className="w-3 h-3" />
-                    {busy === `test_${prov}` ? "Testing..." : "Provider test"}
-                  </button>
-                </div>
-                <div className="text-[11px] text-slate-400">
-                  Health: <span className="text-slate-200 uppercase">{health?.color ?? "green"}</span>
-                </div>
-                {tr && (
-                  <div
-                    className={`p-2 rounded-xl text-[11px] ${
-                      tr.ok
-                        ? "bg-emerald-500/15 text-emerald-200"
-                        : "bg-rose-500/15 text-rose-200"
-                    }`}
-                  >
-                    {tr.ok ? (
-                      <div className="flex items-center gap-1.5">
-                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                        <span>
-                          OK ({tr.latency_ms}ms) · {tr.views?.toLocaleString() ?? 0} views
-                        </span>
-                      </div>
-                    ) : (
-                      <div className="flex items-start gap-1.5">
-                        <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                        <span>
-                          {tr.error_code} ({tr.latency_ms}ms): {tr.error_message}
-                        </span>
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            );
-          })}
+          <div className="flex items-center gap-2">
+            <span className="text-[#6E6E73] dark:text-[#8E8E93]">Performance:</span>
+            <select
+              value={motionPrefs.performanceMode}
+              onChange={(e) =>
+                setMotionPrefs({ performanceMode: e.target.value as "auto" | "always" | "off" })
+              }
+              aria-label="Performance mode"
+              className="glass-input px-2.5 py-1 text-xs"
+            >
+              <option value="auto" className="bg-slate-900">Auto (Tier {perfState.tier})</option>
+              <option value="always" className="bg-slate-900">Always on</option>
+              <option value="off" className="bg-slate-900">Off</option>
+            </select>
+          </div>
         </div>
+        {perfState.reason && motionPrefs.performanceMode === "auto" && (
+          <p className="text-[11px] text-amber-300">
+            Performance auto-stepped down: {perfState.reason}
+          </p>
+        )}
       </div>
 
-      {/* Meta Graph API Credentials */}
-      <form onSubmit={(e) => void handleSaveMeta(e)} className="glass-panel p-5 space-y-3">
-        <div className="flex items-center gap-2">
-          <KeyRound className="w-4 h-4 text-cyan-300" />
-          <h3 className="text-sm font-semibold text-white">Meta Developer App (GraphApiProvider)</h3>
-          <span className="text-[11px] text-slate-400">
-            {data.meta_configured ? "Configured in Credential Locker" : "Not configured"}
-          </span>
+      {/* Instagram Burner Session */}
+      <div className="glass-panel p-5 flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <div className="flex items-center gap-2">
+            <span
+              className={`w-2 h-2 rounded-full ${
+                data.session_status.logged_in ? "bg-emerald-500" : "bg-rose-500"
+              }`}
+            />
+            <h3 className="text-sm font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]">Instagram Session</h3>
+          </div>
+          <p className="text-xs text-[#6E6E73] dark:text-[#8E8E93] mt-0.5">
+            {data.session_status.logged_in
+              ? `Connected as ${
+                  data.session_status.username
+                    ? `@${data.session_status.username}`
+                    : `user ${data.session_status.ds_user_id ?? "active"}`
+                } (${data.session_status.cookie_count} cookies)`
+              : "Not connected"}{" "}
+            · Use a burner account (stored encrypted in Windows Credential Locker).
+          </p>
         </div>
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-          <input
-            value={metaAppId}
-            onChange={(e) => setMetaAppId(e.target.value)}
-            placeholder="Instagram App ID"
-            className="glass-input px-3 py-2 text-xs text-white"
-          />
-          <input
-            type="password"
-            value={metaAppSecret}
-            onChange={(e) => setMetaAppSecret(e.target.value)}
-            placeholder="Instagram App Secret (leave blank to keep existing)"
-            className="glass-input px-3 py-2 text-xs text-white"
-          />
+        <div className="flex flex-wrap items-center gap-2">
           <button
-            type="submit"
-            className="px-4 py-2 rounded-xl text-xs font-medium bg-white/10 hover:bg-white/15 text-white border border-white/15"
+            type="button"
+            onClick={() => void handleBurnerLogin()}
+            disabled={busy === "burner" || busy === "validate"}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-medium bg-[#0066cc] hover:bg-[#0071e3] text-white transition-colors"
           >
-            Save Meta Credentials
+            <LogIn className="w-3.5 h-3.5" />
+            {busy === "burner" ? "Waiting..." : "Log in with Burner"}
           </button>
+          {data.session_status.logged_in && (
+            <>
+              <button
+                type="button"
+                onClick={() => void handleValidateSession()}
+                disabled={busy === "validate" || busy === "burner"}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium bg-black/[0.05] dark:bg-white/[0.08] hover:bg-black/[0.09] dark:hover:bg-white/[0.12] text-[#1D1D1F] dark:text-[#F5F5F7]"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
+                {busy === "validate" ? "Validating..." : "Validate"}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleBurnerLogout()}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs bg-black/[0.04] dark:bg-white/[0.05] hover:bg-black/[0.08] dark:hover:bg-white/[0.1] text-[#6E6E73] dark:text-[#8E8E93]"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                Clear
+              </button>
+            </>
+          )}
         </div>
-      </form>
+      </div>
 
-      {/* General, Rate Limits, Schedule & Cycle Estimate */}
+      {/* Preferences */}
       <form onSubmit={(e) => void handleSaveSettings(e)} className="glass-panel p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center justify-between gap-2">
           <div>
-            <h3 className="text-sm font-semibold text-white">Schedule, Safety Rate Limits & Preferences</h3>
-            <p className="text-xs text-cyan-300 mt-0.5">
-              Estimated full refresh cycle: {data.cycle_estimate.summary}
+            <h3 className="text-sm font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]">Preferences</h3>
+            <p className="text-xs text-[#6E6E73] dark:text-[#8E8E93] mt-0.5">
+              Refresh cycle: {data.cycle_estimate.summary}
             </p>
           </div>
           <button
             type="submit"
             disabled={busy === "save"}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-cyan-400/20 hover:bg-cyan-400/30 text-cyan-100 border border-cyan-400/40"
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-medium bg-[#0066cc] hover:bg-[#0071e3] text-white transition-colors"
           >
             <Save className="w-3.5 h-3.5" />
-            Save Settings
+            Save
           </button>
         </div>
 
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
           <div>
-            <label className="text-slate-300">Timezone</label>
+            <label className="text-[#6E6E73] dark:text-[#8E8E93]">Timezone</label>
             <select
               value={form.timezone}
               onChange={(e) => setForm({ ...form, timezone: e.target.value })}
-              className="glass-input w-full mt-1 px-3 py-2 text-white"
+              className="glass-input w-full mt-1 px-3 py-2"
             >
               {COMMON_TIMEZONES.map((tz) => (
-                <option key={tz} value={tz} className="bg-slate-900">
+                <option key={tz} value={tz} className="bg-white dark:bg-[#161619] text-[#1D1D1F] dark:text-[#F5F5F7]">
                   {tz}
                 </option>
               ))}
             </select>
           </div>
           <div>
-            <label className="text-slate-300">Default Currency</label>
+            <label className="text-[#6E6E73] dark:text-[#8E8E93]">Currency</label>
             <input
               value={form.currency}
               onChange={(e) => setForm({ ...form, currency: e.target.value.toUpperCase() })}
-              className="glass-input w-full mt-1 px-3 py-2 text-white"
+              className="glass-input w-full mt-1 px-3 py-2"
             />
           </div>
           <div>
-            <label className="text-slate-300">Theme</label>
-            <select
-              value={theme}
-              onChange={(e) => onChangeTheme(e.target.value as "dark" | "light")}
-              className="glass-input w-full mt-1 px-3 py-2 text-white"
-            >
-              <option value="dark" className="bg-slate-900">Dark (Liquid Glass)</option>
-              <option value="light" className="bg-slate-900">Light (Frosted)</option>
-            </select>
-          </div>
-          <div>
-            <label className="text-slate-300">Tracking Duration (days)</label>
-            <input
-              type="number"
-              min={1}
-              max={365}
-              value={form.tracking_days}
-              onChange={(e) => setForm({ ...form, tracking_days: Number(e.target.value) })}
-              className="glass-input w-full mt-1 px-3 py-2 text-white"
-            />
-          </div>
-
-          <div>
-            <label className="text-slate-300">Min Delay (sec)</label>
-            <input
-              type="number"
-              min={1}
-              value={form.min_delay_sec}
-              onChange={(e) => setForm({ ...form, min_delay_sec: Number(e.target.value) })}
-              className="glass-input w-full mt-1 px-3 py-2 text-white"
-            />
-          </div>
-          <div>
-            <label className="text-slate-300">Max Delay (sec)</label>
-            <input
-              type="number"
-              min={1}
-              value={form.max_delay_sec}
-              onChange={(e) => setForm({ ...form, max_delay_sec: Number(e.target.value) })}
-              className="glass-input w-full mt-1 px-3 py-2 text-white"
-            />
-          </div>
-          <div>
-            <label className="text-slate-300">Max Requests / Hour</label>
-            <input
-              type="number"
-              min={1}
-              value={form.max_per_hour}
-              onChange={(e) => setForm({ ...form, max_per_hour: Number(e.target.value) })}
-              className="glass-input w-full mt-1 px-3 py-2 text-white"
-            />
-          </div>
-          <div>
-            <label className="text-slate-300">Max Requests / Day</label>
-            <input
-              type="number"
-              min={1}
-              value={form.max_per_day}
-              onChange={(e) => setForm({ ...form, max_per_day: Number(e.target.value) })}
-              className="glass-input w-full mt-1 px-3 py-2 text-white"
-            />
-          </div>
-
-          <div>
-            <label className="text-slate-300">Young (&lt;48h) Interval (h)</label>
-            <input
-              type="number"
-              step="0.5"
-              min={0.5}
-              value={form.refresh_young_hours}
-              onChange={(e) => setForm({ ...form, refresh_young_hours: Number(e.target.value) })}
-              className="glass-input w-full mt-1 px-3 py-2 text-white"
-            />
-          </div>
-          <div>
-            <label className="text-slate-300">Mid (2-14d) Interval (h)</label>
-            <input
-              type="number"
-              step="1"
-              min={1}
-              value={form.refresh_mid_hours}
-              onChange={(e) => setForm({ ...form, refresh_mid_hours: Number(e.target.value) })}
-              className="glass-input w-full mt-1 px-3 py-2 text-white"
-            />
-          </div>
-          <div>
-            <label className="text-slate-300">Old (14-30d) Interval (h)</label>
-            <input
-              type="number"
-              step="1"
-              min={1}
-              value={form.refresh_old_hours}
-              onChange={(e) => setForm({ ...form, refresh_old_hours: Number(e.target.value) })}
-              className="glass-input w-full mt-1 px-3 py-2 text-white"
-            />
-          </div>
-          <div>
-            <label className="text-slate-300">Provider Fallback Order</label>
+            <label className="text-[#6E6E73] dark:text-[#8E8E93]">Provider Order</label>
             <select
               value={form.provider_order.join(",")}
               onChange={(e) =>
@@ -524,70 +411,116 @@ export function SettingsScreen({ theme, onChangeTheme, onDataChanged }: Settings
                   provider_order: e.target.value.split(",") as Array<"session" | "ytdlp" | "graph">,
                 })
               }
-              className="glass-input w-full mt-1 px-3 py-2 text-white"
+              className="glass-input w-full mt-1 px-3 py-2"
             >
-              <option value="session,ytdlp" className="bg-slate-900">Session → yt-dlp</option>
-              <option value="ytdlp,session" className="bg-slate-900">yt-dlp → Session</option>
+              <option value="session,ytdlp" className="bg-white dark:bg-[#161619] text-[#1D1D1F] dark:text-[#F5F5F7]">
+                Session → yt-dlp
+              </option>
+              <option value="ytdlp,session" className="bg-white dark:bg-[#161619] text-[#1D1D1F] dark:text-[#F5F5F7]">
+                yt-dlp → Session
+              </option>
             </select>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-6 pt-1">
-          <label className="inline-flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
+          <label className="inline-flex items-center gap-2 text-xs text-[#1D1D1F] dark:text-[#F5F5F7] cursor-pointer">
             <input
               type="checkbox"
               checked={form.auto_create_clippers}
               onChange={(e) => setForm({ ...form, auto_create_clippers: e.target.checked })}
-              className="accent-cyan-400"
+              className="accent-[#0A84FF]"
             />
             <span>Auto-create clipper profiles from pasted links</span>
           </label>
-          <label className="inline-flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
+          <label className="inline-flex items-center gap-2 text-xs text-[#1D1D1F] dark:text-[#F5F5F7] cursor-pointer">
             <input
               type="checkbox"
               checked={startWithWindows}
               onChange={(e) => setStartWithWindows(e.target.checked)}
-              className="accent-cyan-400"
+              className="accent-[#0A84FF]"
             />
-            <span>Start ClipTrack automatically with Windows</span>
+            <span>Start ClipTrack with Windows</span>
           </label>
         </div>
       </form>
 
-      {/* Trash (Soft-deleted reels) */}
-      <div className="glass-panel p-5 space-y-3">
-        <div className="flex items-center justify-between">
+      {/* Data & Backup */}
+      <div className="glass-panel p-5 flex flex-wrap items-center justify-between gap-4">
+        <div>
           <div className="flex items-center gap-2">
-            <Trash2 className="w-4 h-4 text-rose-300" />
-            <h3 className="text-sm font-semibold text-white">Trash ({trash.length})</h3>
+            <Database className="w-4 h-4 text-[#0A84FF]" />
+            <h3 className="text-sm font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]">Data & Backup</h3>
           </div>
-          {trash.length > 0 && (
+          <p className="text-xs text-[#6E6E73] dark:text-[#8E8E93] mt-0.5 tabular-nums">
+            {backups.length} local backup(s) stored
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void api.createBackup().then(load)}
+            className="px-3 py-1.5 rounded-xl text-xs font-medium bg-black/[0.05] dark:bg-white/[0.07] hover:bg-black/[0.09] dark:hover:bg-white/[0.12] text-[#1D1D1F] dark:text-[#F5F5F7]"
+          >
+            Backup Now
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleExportBackup()}
+            className="px-3 py-1.5 rounded-xl text-xs font-medium bg-black/[0.05] dark:bg-white/[0.07] hover:bg-black/[0.09] dark:hover:bg-white/[0.12] text-[#1D1D1F] dark:text-[#F5F5F7]"
+          >
+            Export DB
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleRestoreBackup()}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-black/[0.05] dark:bg-white/[0.07] hover:bg-black/[0.09] dark:hover:bg-white/[0.12] text-[#1D1D1F] dark:text-[#F5F5F7]"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            Restore
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleLoadDemo()}
+            disabled={busy === "demo"}
+            className="px-3 py-1.5 rounded-xl text-xs font-medium bg-black/[0.05] dark:bg-white/[0.07] hover:bg-black/[0.09] dark:hover:bg-white/[0.12] text-[#0071E3] dark:text-[#0A84FF]"
+          >
+            {busy === "demo" ? "Loading..." : "Load demo data"}
+          </button>
+        </div>
+      </div>
+
+      {/* Trash (only visible when non-empty) */}
+      {trash.length > 0 && (
+        <div className="glass-panel p-5 space-y-3">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <Trash2 className="w-4 h-4 text-rose-500" />
+              <h3 className="text-sm font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]">Trash ({trash.length})</h3>
+            </div>
             <button
               type="button"
               onClick={() => setPurgeConfirmIds(trash.map((t) => t.id))}
-              className="px-3 py-1.5 rounded-xl text-xs bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 border border-rose-400/35"
+              className="px-3 py-1.5 rounded-xl text-xs bg-rose-500/10 hover:bg-rose-500/20 text-rose-500 border border-rose-500/25"
             >
-              Empty Trash Permanently
+              Empty Trash
             </button>
-          )}
-        </div>
-        {trash.length === 0 ? (
-          <p className="text-xs text-slate-400">No soft-deleted reels in Trash.</p>
-        ) : (
-          <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
+          </div>
+          <div className="space-y-2 max-h-52 overflow-y-auto pr-1">
             {trash.map((item) => (
               <div
                 key={item.id}
-                className="p-3 rounded-2xl bg-white/[0.04] border border-white/10 flex flex-wrap items-center justify-between gap-3 text-xs"
+                className="p-3 rounded-xl bg-black/[0.03] dark:bg-white/[0.04] border border-black/[0.06] dark:border-white/[0.08] flex flex-wrap items-center justify-between gap-3 text-xs"
               >
                 <div className="min-w-0">
-                  <div className="font-medium text-white">
+                  <div className="font-medium text-[#1D1D1F] dark:text-[#F5F5F7]">
                     {item.shortcode}{" "}
-                    <span className="text-slate-400 font-normal">
+                    <span className="text-[#6E6E73] dark:text-[#8E8E93] font-normal">
                       · {item.clipper_name} · {item.campaign_name}
                     </span>
                   </div>
-                  <div className="text-[11px] text-slate-400 tabular-nums">
+                  <div className="text-[11px] text-[#6E6E73] dark:text-[#8E8E93] tabular-nums">
                     {item.current_views.toLocaleString()} views · {item.snapshot_count} snapshot(s)
                   </div>
                 </div>
@@ -600,36 +533,254 @@ export function SettingsScreen({ theme, onChangeTheme, onDataChanged }: Settings
                         onDataChanged();
                       })
                     }
-                    className="px-3 py-1 rounded-xl bg-cyan-400/15 hover:bg-cyan-400/25 text-cyan-200 border border-cyan-400/35"
+                    className="px-3 py-1 rounded-lg bg-[#0A84FF]/15 text-[#0071E3] dark:text-[#0A84FF]"
                   >
                     Restore
                   </button>
                   <button
                     type="button"
                     onClick={() => setPurgeConfirmIds([item.id])}
-                    className="px-3 py-1 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 border border-rose-400/35"
+                    className="px-3 py-1 rounded-lg bg-rose-500/10 text-rose-500"
                   >
-                    Delete permanently
+                    Delete
                   </button>
                 </div>
               </div>
             ))}
           </div>
+        </div>
+      )}
+
+      {/* Advanced (collapsible so Settings stays minimal) */}
+      <div className="glass-panel overflow-hidden">
+        <button
+          type="button"
+          onClick={() => setShowAdvanced((v) => !v)}
+          className="w-full px-5 py-3.5 flex items-center justify-between text-xs font-medium text-[#6E6E73] dark:text-[#8E8E93] hover:text-[#1D1D1F] dark:hover:text-[#F5F5F7] transition-colors"
+        >
+          <span>Advanced (Rate Limits, Provider Diagnostics & Meta Graph API)</span>
+          {showAdvanced ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
+        </button>
+
+        {showAdvanced && (
+          <div className="px-5 pb-5 pt-2 space-y-5 border-t border-black/[0.06] dark:border-white/[0.08]">
+            {/* Tracking Intervals & Safety Rate Limits */}
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <h4 className="text-xs font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]">
+                  Tracking Intervals & Rate Limits
+                </h4>
+                <button
+                  type="button"
+                  onClick={() => void handleSaveSettings()}
+                  disabled={busy === "save"}
+                  className="px-3 py-1 rounded-lg text-xs font-medium bg-[#0A84FF] text-white"
+                >
+                  Apply
+                </button>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                <div>
+                  <label className="text-[#6E6E73] dark:text-[#8E8E93]">Tracking (days)</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={365}
+                    value={form.tracking_days}
+                    onChange={(e) => setForm({ ...form, tracking_days: Number(e.target.value) })}
+                    className="glass-input w-full mt-1 px-2.5 py-1.5"
+                  />
+                </div>
+                <div>
+                  <label className="text-[#6E6E73] dark:text-[#8E8E93]">Min Delay (s)</label>
+                  <input
+                    type="number"
+                    min={0.5}
+                    step={0.1}
+                    value={form.min_delay_sec}
+                    onChange={(e) => setForm({ ...form, min_delay_sec: Number(e.target.value) })}
+                    className="glass-input w-full mt-1 px-2.5 py-1.5"
+                  />
+                </div>
+                <div>
+                  <label className="text-[#6E6E73] dark:text-[#8E8E93]">Max Delay (s)</label>
+                  <input
+                    type="number"
+                    min={1}
+                    step={0.5}
+                    value={form.max_delay_sec}
+                    onChange={(e) => setForm({ ...form, max_delay_sec: Number(e.target.value) })}
+                    className="glass-input w-full mt-1 px-2.5 py-1.5"
+                  />
+                </div>
+                <div>
+                  <label className="text-[#6E6E73] dark:text-[#8E8E93]">Max Req / Hour</label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={form.max_per_hour}
+                    onChange={(e) => setForm({ ...form, max_per_hour: Number(e.target.value) })}
+                    className="glass-input w-full mt-1 px-2.5 py-1.5"
+                  />
+                </div>
+                <div>
+                  <label className="text-[#6E6E73] dark:text-[#8E8E93]">Max Req / Day</label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={form.max_per_day}
+                    onChange={(e) => setForm({ ...form, max_per_day: Number(e.target.value) })}
+                    className="glass-input w-full mt-1 px-2.5 py-1.5"
+                  />
+                </div>
+                <div>
+                  <label className="text-[#6E6E73] dark:text-[#8E8E93]">&lt;48h Interval (h)</label>
+                  <input
+                    type="number"
+                    step="0.5"
+                    min={0.5}
+                    value={form.refresh_young_hours}
+                    onChange={(e) => setForm({ ...form, refresh_young_hours: Number(e.target.value) })}
+                    className="glass-input w-full mt-1 px-2.5 py-1.5"
+                  />
+                </div>
+                <div>
+                  <label className="text-[#6E6E73] dark:text-[#8E8E93]">2-14d Interval (h)</label>
+                  <input
+                    type="number"
+                    step="1"
+                    min={1}
+                    value={form.refresh_mid_hours}
+                    onChange={(e) => setForm({ ...form, refresh_mid_hours: Number(e.target.value) })}
+                    className="glass-input w-full mt-1 px-2.5 py-1.5"
+                  />
+                </div>
+                <div>
+                  <label className="text-[#6E6E73] dark:text-[#8E8E93]">14-30d Interval (h)</label>
+                  <input
+                    type="number"
+                    step="1"
+                    min={1}
+                    value={form.refresh_old_hours}
+                    onChange={(e) => setForm({ ...form, refresh_old_hours: Number(e.target.value) })}
+                    className="glass-input w-full mt-1 px-2.5 py-1.5"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Provider Diagnostics */}
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="text-xs font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]">Provider Diagnostics</h4>
+                <input
+                  value={testUrl}
+                  onChange={(e) => setTestUrl(e.target.value)}
+                  className="glass-input px-3 py-1.5 text-xs w-72"
+                  placeholder="https://www.instagram.com/reel/Chunk8-jurw/"
+                />
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                {(["session", "ytdlp", "graph"] as const).map((prov) => {
+                  const tr = testResults[prov];
+                  const health = data.provider_health[prov];
+                  return (
+                    <div
+                      key={prov}
+                      className="p-3 rounded-xl bg-black/[0.03] dark:bg-white/[0.04] border border-black/[0.06] dark:border-white/[0.08] space-y-2"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-medium text-[#1D1D1F] dark:text-[#F5F5F7]">
+                          {prov === "ytdlp" ? "yt-dlp" : prov === "graph" ? "Graph API" : "Session HTTP"}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void handleTestProvider(prov)}
+                          disabled={busy === `test_${prov}`}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] bg-[#0A84FF]/15 text-[#0071E3] dark:text-[#0A84FF]"
+                        >
+                          <FlaskConical className="w-3 h-3" />
+                          {busy === `test_${prov}` ? "Testing..." : "Test"}
+                        </button>
+                      </div>
+                      <div className="text-[11px] text-[#6E6E73] dark:text-[#8E8E93]">
+                        Health: <span className="uppercase">{health?.color ?? "green"}</span>
+                      </div>
+                      {tr && (
+                        <div
+                          className={`p-2 rounded-lg text-[11px] ${
+                            tr.ok ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-300" : "bg-rose-500/10 text-rose-500 dark:text-rose-300"
+                          }`}
+                        >
+                          {tr.ok ? (
+                            <span>OK ({tr.latency_ms}ms) · {tr.views?.toLocaleString() ?? 0} views</span>
+                          ) : (
+                            <span className="flex items-start gap-1">
+                              <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                              {tr.error_code} ({tr.latency_ms}ms): {tr.error_message}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Meta Graph API */}
+            <form onSubmit={(e) => void handleSaveMeta(e)} className="space-y-2">
+              <div className="flex items-center gap-2 text-xs">
+                <KeyRound className="w-3.5 h-3.5 text-[#0A84FF]" />
+                <span className="font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]">Meta Developer App</span>
+                <span className="text-[#6E6E73] dark:text-[#8E8E93]">
+                  {data.meta_configured ? "Configured" : "Not configured"}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <input
+                  value={metaAppId}
+                  onChange={(e) => setMetaAppId(e.target.value)}
+                  placeholder="Instagram App ID"
+                  className="glass-input px-3 py-1.5 text-xs"
+                />
+                <input
+                  type="password"
+                  value={metaAppSecret}
+                  onChange={(e) => setMetaAppSecret(e.target.value)}
+                  placeholder="App Secret (blank to keep)"
+                  className="glass-input px-3 py-1.5 text-xs"
+                />
+                <button
+                  type="submit"
+                  className="px-3 py-1.5 rounded-xl text-xs font-medium bg-black/[0.06] dark:bg-white/[0.08] text-[#1D1D1F] dark:text-[#F5F5F7]"
+                >
+                  Save Meta Credentials
+                </button>
+              </div>
+            </form>
+
+            <p className="text-[11px] text-[#6E6E73] dark:text-[#8E8E93]">
+              Data folder: {data.data_dir} · {data.ytdlp_status}
+            </p>
+          </div>
         )}
       </div>
 
       {purgeConfirmIds && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4">
           <div className="glass-panel w-full max-w-md p-6 space-y-4">
-            <h3 className="text-base font-semibold text-white">Permanently delete {purgeConfirmIds.length} reel(s)?</h3>
-            <p className="text-xs text-rose-200">
-              This will permanently purge the selected reel(s) and all of their snapshots from SQLite. This cannot be undone.
+            <h3 className="text-base font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]">
+              Permanently delete {purgeConfirmIds.length} reel(s)?
+            </h3>
+            <p className="text-xs text-rose-500 dark:text-rose-300">
+              This will permanently purge the selected reel(s) and all of their snapshots from SQLite.
             </p>
             <div className="flex justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setPurgeConfirmIds(null)}
-                className="px-4 py-2 rounded-xl text-xs bg-white/5 text-slate-300"
+                className="px-4 py-2 rounded-xl text-xs bg-black/[0.05] dark:bg-white/[0.07] text-[#1D1D1F] dark:text-[#F5F5F7]"
               >
                 Cancel
               </button>
@@ -649,52 +800,6 @@ export function SettingsScreen({ theme, onChangeTheme, onDataChanged }: Settings
           </div>
         </div>
       )}
-
-      {/* Backup, Restore & Explicit Demo Data */}
-      <div className="glass-panel p-5 flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2">
-            <Database className="w-4 h-4 text-cyan-300" />
-            <h3 className="text-sm font-semibold text-white">Database Backup & Demo Data</h3>
-          </div>
-          <p className="text-xs text-slate-400 mt-0.5">
-            Data folder: <span className="text-slate-300">{data.data_dir}</span> · {backups.length} backup(s) stored
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => void api.createBackup().then(load)}
-            className="px-3 py-2 rounded-xl text-xs bg-white/5 hover:bg-white/10 text-slate-200 border border-white/10"
-          >
-            Backup Now
-          </button>
-          <button
-            type="button"
-            onClick={() => void handleExportBackup()}
-            className="px-3 py-2 rounded-xl text-xs bg-white/5 hover:bg-white/10 text-slate-200 border border-white/10"
-          >
-            Export DB...
-          </button>
-          <button
-            type="button"
-            onClick={() => void handleRestoreBackup()}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs bg-white/5 hover:bg-white/10 text-slate-200 border border-white/10"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            Restore DB...
-          </button>
-          <button
-            type="button"
-            onClick={() => void handleLoadDemo()}
-            disabled={busy === "demo"}
-            className="px-3.5 py-2 rounded-xl text-xs font-medium bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-200 border border-indigo-400/40"
-          >
-            {busy === "demo" ? "Loading..." : "Load demo data"}
-          </button>
-        </div>
-      </div>
     </div>
   );
 }

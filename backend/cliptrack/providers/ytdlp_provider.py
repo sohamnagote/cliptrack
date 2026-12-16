@@ -147,6 +147,20 @@ class YtDlpProvider:
                         "Instagram returned an HTML login/challenge page instead of JSON (burner session expired or blocked).",
                         provider=self.name,
                     ) from exc
+                if "empty media response" in msg:
+                    if not cookie_list:
+                        raise ProviderError(
+                            ProviderErrorCode.AUTH_FAILED,
+                            "Instagram sent an empty media response (burner login required).",
+                            provider=self.name,
+                            retryable=False,
+                        ) from exc
+                    raise ProviderError(
+                        ProviderErrorCode.NOT_FOUND,
+                        "Reel unavailable or deleted (empty media response).",
+                        provider=self.name,
+                        retryable=False,
+                    ) from exc
                 if "login" in msg or "cookies" in msg or "session" in msg:
                     raise ProviderError(
                         ProviderErrorCode.AUTH_FAILED,
@@ -172,10 +186,10 @@ class YtDlpProvider:
                         provider=self.name,
                         retryable=False,
                     ) from exc
-                if "not found" in msg or "404" in msg or "unavailable" in msg:
+                if "not found" in msg or "404" in msg or "unavailable" in msg or "http error 400" in msg:
                     raise ProviderError(
                         ProviderErrorCode.NOT_FOUND,
-                        f"Reel not found or removed: {exc}",
+                        f"Reel not found or unavailable: {exc}",
                         provider=self.name,
                         retryable=False,
                     ) from exc
@@ -196,6 +210,7 @@ class YtDlpProvider:
                 ProviderErrorCode.PROVIDER_DOWN,
                 "yt-dlp did not return view_count or play_count (burner login likely needed for Reel plays).",
                 provider=self.name,
+                retryable=False,
             )
 
         posted_at: datetime | None = None

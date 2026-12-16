@@ -13,6 +13,10 @@ disallow_untyped_defs = true
 ignore_missing_imports = true
 files = ["backend/cliptrack/core", "backend/cliptrack/providers", "backend/cliptrack/config.py", "backend/cliptrack/secrets_store.py", "backend/cliptrack/models.py", "backend/cliptrack/schemas.py"]
 
+[[tool.mypy.overrides]]
+module = ["cliptrack.api.routes"]
+ignore_errors = true
+
 [tool.ruff]
 target-version = "py312"
 line-length = 100

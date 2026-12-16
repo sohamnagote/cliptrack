@@ -55,6 +55,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "provider_order": ["session", "ytdlp"],
     "tracking_paused": False,
     "auto_create_clippers": True,
+    "remote_access_enabled": False,
+    "remote_access_port": 47842,
+    "remote_bind_lan": True,
 }
 
 

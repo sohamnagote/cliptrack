@@ -15,12 +15,12 @@ import {
 import {
   AlertTriangle,
   ArrowUpRight,
-  Download,
   ShieldCheck,
   Sparkles,
 } from "lucide-react";
-import { api, downloadTextAsCsv } from "../api/client";
+import { api } from "../api/client";
 import { AnimatedNumber } from "../components/AnimatedNumber";
+import { ExportSplitButton } from "../components/ExportSplitButton";
 import { TimeRangeBar } from "../components/TimeRangeBar";
 import type {
   CampaignItem,
@@ -107,18 +107,6 @@ export function DashboardScreen({
     void load();
   }, [load]);
 
-  const exportSeriesCsv = () => {
-    if (!data) return;
-    const rows = [
-      ["Date", "Gained Views", "Cumulative Views"],
-      ...data.daily_series.map((d) => [d.date, String(d.gained_views), String(d.cumulative_views)]),
-    ];
-    void downloadTextAsCsv(
-      `cliptrack-dashboard-${rangeExpr.replace(/\s+/g, "_")}.csv`,
-      rows.map((r) => r.join(",")).join("\n")
-    );
-  };
-
   if (loading && !data) {
     return (
       <div className="space-y-5 animate-pulse">
@@ -194,10 +182,17 @@ export function DashboardScreen({
               type="checkbox"
               checked={verifiedOnly}
               onChange={(e) => setVerifiedOnly(e.target.checked)}
-              className="accent-cyan-400 rounded"
+              className="accent-teal-400 rounded"
             />
             <span>Verified only</span>
           </label>
+          <ExportSplitButton
+            scope="dashboard"
+            rangeExpr={rangeExpr}
+            campaignId={campaignId}
+            clipperId={clipperId}
+            verifiedOnly={verifiedOnly}
+          />
         </div>
       </div>
 
@@ -280,7 +275,7 @@ export function DashboardScreen({
       ) : (
         <>
           {/* 5 KPI Cards */}
-          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4">
+          <div className="grid grid-cols-[repeat(auto-fit,minmax(200px,1fr))] gap-4">
             <div className="glass-panel glass-panel-interactive p-4">
               <div className="text-[11px] uppercase tracking-wider text-slate-400">Views in Range</div>
               <div className="mt-2 text-2xl font-semibold text-white">
@@ -333,9 +328,9 @@ export function DashboardScreen({
             </div>
           </div>
 
-          {/* Primary Area Chart + Auto Insights */}
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-            <div className="glass-panel p-5 lg:col-span-2 flex flex-col">
+          {/* Primary Area Chart + Auto Insights (12-col: 8+4 >=1400px, stacked <1100px) */}
+          <div className="grid grid-cols-1 min-[1100px]:grid-cols-12 gap-4 items-stretch">
+            <div className="glass-panel p-5 min-[1100px]:col-span-7 min-[1400px]:col-span-8 flex flex-col">
               <div className="flex items-center justify-between mb-4">
                 <div>
                   <h3 className="text-sm font-semibold text-white">
@@ -354,14 +349,6 @@ export function DashboardScreen({
                     }`}
                   >
                     {cumulative ? "Cumulative" : "Daily"}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={exportSeriesCsv}
-                    title="Export chart data CSV"
-                    className="p-1.5 rounded-xl bg-white/5 text-slate-300 border border-white/10 hover:bg-white/10"
-                  >
-                    <Download className="w-3.5 h-3.5" />
                   </button>
                 </div>
               </div>
@@ -414,7 +401,7 @@ export function DashboardScreen({
             </div>
 
             {/* Auto Insights Panel */}
-            <div className="glass-panel p-5 flex flex-col justify-between">
+            <div className="glass-panel p-5 min-[1100px]:col-span-5 min-[1400px]:col-span-4 flex flex-col justify-between">
               <div>
                 <div className="flex items-center gap-2 mb-3">
                   <Sparkles className="w-4 h-4 text-cyan-300" />
@@ -444,16 +431,16 @@ export function DashboardScreen({
             </div>
           </div>
 
-          {/* Leaderboard Bar Chart + Donut View Share */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            <div className="glass-panel p-5">
+          {/* Leaderboard Bar Chart + Donut View Share (side-by-side >=1200px) */}
+          <div className="grid grid-cols-1 min-[1200px]:grid-cols-2 gap-4 items-stretch">
+            <div className="glass-panel p-5 flex flex-col">
               <div className="flex items-center justify-between mb-3">
                 <div>
                   <h3 className="text-sm font-semibold text-white">Clipper Leaderboard</h3>
                   <p className="text-xs text-slate-400">Views gained per clipper in window</p>
                 </div>
               </div>
-              <div className="h-56 w-full">
+              <div className="min-h-[220px] h-56 w-full flex-1">
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart
                     data={data.leaderboard.slice(0, 8)}

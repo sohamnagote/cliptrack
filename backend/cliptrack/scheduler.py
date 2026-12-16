@@ -40,11 +40,13 @@ class TrackingScheduler:
         providers: ProviderManager,
         *,
         on_notify: Callable[[str, str], None] | None = None,
+        on_event: Callable[[str, dict[str, object]], None] | None = None,
     ) -> None:
         self.db = db
         self.config = config
         self.providers = providers
         self.on_notify = on_notify
+        self.on_event = on_event
         self.scheduler = AsyncIOScheduler(timezone=UTC)
         self._tick_lock = asyncio.Lock()
         self._priority_queue: deque[int] = deque()
@@ -225,6 +227,16 @@ class TrackingScheduler:
                 )
             self.last_run_at = datetime.now(UTC)
             self.last_error = None
+            if self.on_event is not None:
+                self.on_event(
+                    "reel_updated",
+                    {
+                        "reel_id": reel_id,
+                        "ok": True,
+                        "views": snap.views,
+                        "provider": snap.source_provider,
+                    },
+                )
             return {
                 "ok": True,
                 "reel_id": reel_id,
@@ -244,6 +256,16 @@ class TrackingScheduler:
                 )
             self.last_run_at = datetime.now(UTC)
             self.last_error = f"{exc.code.value}: {exc.message}"
+            if self.on_event is not None:
+                self.on_event(
+                    "reel_updated",
+                    {
+                        "reel_id": reel_id,
+                        "ok": False,
+                        "error_code": exc.code.value,
+                        "error": exc.message,
+                    },
+                )
             return {
                 "ok": False,
                 "reel_id": reel_id,

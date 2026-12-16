@@ -10,7 +10,6 @@ import {
 import {
   AlertTriangle,
   ArrowLeft,
-  Download,
   FolderKanban,
   History,
   Info,
@@ -18,7 +17,8 @@ import {
   Plus,
   Trash2,
 } from "lucide-react";
-import { api, downloadTextAsCsv } from "../api/client";
+import { api } from "../api/client";
+import { ExportSplitButton } from "../components/ExportSplitButton";
 import { TimeRangeBar } from "../components/TimeRangeBar";
 import type {
   CampaignDetailResponse,
@@ -499,102 +499,13 @@ export function CampaignsScreen({ rangeExpr, onChangeRange }: CampaignsScreenPro
     editingSource,
   ]);
 
-  const exportCampaignsCsv = () => {
-    const header = [
-      "Name",
-      "Status",
-      "Payout Mode",
-      "Counting Mode",
-      "Currency",
-      "CPM",
-      "Min Views/Reel",
-      "Reels",
-      "Raw Views",
-      "Counted Views",
-      "Total Payout",
-    ];
-    const rows = campaigns.map((c) => [
-      `"${c.name.replace(/"/g, '""')}"`,
-      c.status,
-      c.payout_mode,
-      c.view_counting_mode,
-      c.currency,
-      c.cpm_rate,
-      c.min_views_for_payout,
-      c.reel_count,
-      c.gained_views,
-      c.counted_views ?? c.gained_views,
-      c.total_payout.toFixed(2),
-    ]);
-    void downloadTextAsCsv(
-      "cliptrack-campaigns.csv",
-      [header.join(","), ...rows.map((r) => r.join(","))].join("\n")
-    );
-  };
-
-  const exportPayoutsCsv = () => {
-    const summary = detail?.payout_summary;
-    const header = [
-      "Campaign",
-      "Payout Mode",
-      "Counting Mode",
-      "Window",
-      "Clipper",
-      "Currency",
-      "Rate",
-      "Share %",
-      "Reels",
-      "Excluded",
-      "Raw Views",
-      "Counted Views",
-      "Verified Views",
-      "Payout Owed",
-    ];
-    const rows = payoutRows.map((r) => [
-      `"${r.campaign_name.replace(/"/g, '""')}"`,
-      r.payout_mode,
-      r.view_counting_mode,
-      `"${r.window_label.replace(/"/g, '""')}"`,
-      `"${r.clipper_name.replace(/"/g, '""')}"`,
-      r.currency,
-      r.cpm_rate,
-      `${r.share_percent}%`,
-      r.reel_count,
-      r.excluded_reels,
-      r.gained_views,
-      r.counted_views,
-      r.verified_views,
-      r.payout.toFixed(2),
-    ]);
-    if (summary) {
-      rows.push([
-        `"${summary.campaign_name.replace(/"/g, '""')}"`,
-        summary.payout_mode,
-        summary.view_counting_mode,
-        `"${summary.window_label.replace(/"/g, '""')}"`,
-        "TOTAL",
-        summary.currency,
-        summary.cpm_rate,
-        "100%",
-        payoutRows.reduce((s, r) => s + r.reel_count, 0),
-        payoutRows.reduce((s, r) => s + r.excluded_reels, 0),
-        summary.total_raw_views,
-        summary.total_counted_views,
-        payoutRows.reduce((s, r) => s + r.verified_views, 0),
-        summary.total_owed.toFixed(2),
-      ]);
-    }
-    void downloadTextAsCsv(
-      "cliptrack-campaign-payouts.csv",
-      [header.join(","), ...rows.map((r) => r.join(","))].join("\n")
-    );
-  };
+  // Exports handled by ExportSplitButton (/api/export)
 
   const renderModal = () => {
     if (!modalOpen) return null;
     return (
       <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-sm p-4 overflow-y-auto">
-        <div className="glass-panel w-full max-w-2xl max-h-[92vh] overflow-y-auto p-6 space-y-5 my-auto">
+        <div className="glass-panel w-full max-w-[760px] max-h-[90vh] overflow-y-auto ct-scroll-main p-6 space-y-5 my-auto">
           <div className="flex items-center justify-between">
             <h3 className="text-base font-semibold text-white">
               {editingId === null ? "Create Campaign" : "Edit Campaign"}
@@ -1233,14 +1144,11 @@ export function CampaignsScreen({ rangeExpr, onChangeRange }: CampaignsScreenPro
                   Audit Log ({camp.settings_history.length})
                 </button>
               )}
-              <button
-                type="button"
-                onClick={exportPayoutsCsv}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs bg-white/5 hover:bg-white/10 text-slate-200 border border-white/10"
-              >
-                <Download className="w-3.5 h-3.5" />
-                Export Payout CSV
-              </button>
+              <ExportSplitButton
+                scope="campaign_payouts"
+                rangeExpr={rangeExpr}
+                campaignId={camp.id}
+              />
             </div>
           </div>
 
@@ -1336,14 +1244,7 @@ export function CampaignsScreen({ rangeExpr, onChangeRange }: CampaignsScreenPro
       <div className="flex flex-wrap items-center justify-between gap-3">
         <TimeRangeBar value={rangeExpr} onChange={onChangeRange} />
         <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={exportCampaignsCsv}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs bg-white/5 hover:bg-white/10 text-slate-200 border border-white/10"
-          >
-            <Download className="w-3.5 h-3.5" />
-            Export CSV
-          </button>
+          <ExportSplitButton scope="campaigns" rangeExpr={rangeExpr} />
           <button
             type="button"
             onClick={openCreate}
@@ -1356,7 +1257,7 @@ export function CampaignsScreen({ rangeExpr, onChangeRange }: CampaignsScreenPro
       </div>
 
       {loading && campaigns.length === 0 ? (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(280px,1fr))] gap-4">
           <div className="h-40 glass-panel animate-pulse" />
           <div className="h-40 glass-panel animate-pulse" />
         </div>
@@ -1376,7 +1277,7 @@ export function CampaignsScreen({ rangeExpr, onChangeRange }: CampaignsScreenPro
           </button>
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(280px,1fr))] gap-4">
           {campaigns.map((c) => (
             <div
               key={c.id}

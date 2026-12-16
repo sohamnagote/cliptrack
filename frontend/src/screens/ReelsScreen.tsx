@@ -1,9 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Line, LineChart, ResponsiveContainer } from "recharts";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  AlertTriangle,
-  CheckCircle2,
-  Clock,
   Download,
   Film,
   Loader2,
@@ -15,15 +11,14 @@ import {
   UserCheck,
   X,
 } from "lucide-react";
-import { api, downloadTextAsCsv } from "../api/client";
+import { api } from "../api/client";
+import { ExportSplitButton } from "../components/ExportSplitButton";
 import { ReelDrawer } from "../components/ReelDrawer";
+import { ReelsTable } from "../components/ReelsTable";
 import { TimeRangeBar } from "../components/TimeRangeBar";
 import type { CampaignItem, ClipperItem, ReelListItem } from "../types";
-import {
-  applySelectionClick,
-  type SelectionState,
-  toggleSelectAllInView,
-} from "../utils/selection";
+import { runExportWithDialog } from "../utils/exportRunner";
+import { type SelectionState } from "../utils/selection";
 
 interface ReelsScreenProps {
   rangeExpr: string;
@@ -42,71 +37,6 @@ interface UndoState {
   reelIds: number[];
   count: number;
   expiresAt: number;
-}
-
-function confidenceBadge(confidence: string | null, provider: string | null) {
-  if (!confidence) {
-    return <span className="px-2 py-0.5 rounded-full text-[10px] bg-white/5 text-slate-400">Pending</span>;
-  }
-  const styles =
-    confidence === "verified"
-      ? "bg-emerald-500/15 text-emerald-300 border-emerald-400/35"
-      : confidence === "manual"
-        ? "bg-amber-500/15 text-amber-200 border-amber-400/35"
-        : "bg-cyan-500/15 text-cyan-200 border-cyan-400/35";
-  return (
-    <span className={`px-2 py-0.5 rounded-full text-[10px] border ${styles}`}>
-      {provider} · {confidence}
-    </span>
-  );
-}
-
-function fetchStateBadge(
-  reel: ReelListItem,
-  onRetry: (e: React.MouseEvent, id: number) => void
-) {
-  if (reel.fetch_state === "queued") {
-    return (
-      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] bg-slate-500/20 text-slate-200 border border-white/15">
-        <Clock className="w-2.5 h-2.5" />
-        Queued
-      </span>
-    );
-  }
-  if (reel.fetch_state === "fetching") {
-    return (
-      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] bg-cyan-500/20 text-cyan-200 border border-cyan-400/40">
-        <Loader2 className="w-2.5 h-2.5 animate-spin" />
-        Fetching
-      </span>
-    );
-  }
-  if (reel.fetch_state === "failed") {
-    return (
-      <span className="inline-flex items-center gap-1.5">
-        <span
-          title={reel.last_error ?? "Fetch failed"}
-          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] bg-rose-500/20 text-rose-200 border border-rose-400/40"
-        >
-          <AlertTriangle className="w-2.5 h-2.5" />
-          Failed ({reel.last_error_code ?? "ERR"})
-        </span>
-        <button
-          type="button"
-          onClick={(e) => onRetry(e, reel.id)}
-          className="px-2 py-0.5 rounded-full text-[10px] bg-cyan-400/20 hover:bg-cyan-400/30 text-cyan-100 border border-cyan-400/40"
-        >
-          Retry
-        </button>
-      </span>
-    );
-  }
-  return (
-    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] bg-emerald-500/15 text-emerald-300 border border-emerald-400/30">
-      <CheckCircle2 className="w-2.5 h-2.5" />
-      Done
-    </span>
-  );
 }
 
 export function ReelsScreen({
@@ -134,12 +64,9 @@ export function ReelsScreen({
   const [bulkOpen, setBulkOpen] = useState(false);
   const [bulkText, setBulkText] = useState("");
 
-  // Multi-select & pagination
+  // Multi-select
   const [selection, setSelection] = useState<SelectionState>({ selectedIds: [], anchorId: null });
-  const [pageSize, setPageSize] = useState<number>(50);
-  const [page, setPage] = useState<number>(1);
   const [highlightedId, setHighlightedId] = useState<number | null>(null);
-  const rowRefs = useRef<Record<number, HTMLTableRowElement | null>>({});
 
   // Bulk modals & undo toast
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
@@ -226,18 +153,7 @@ export function ReelsScreen({
     return () => window.clearTimeout(id);
   }, [undoState]);
 
-  const totalPages = Math.max(1, Math.ceil(reels.length / pageSize));
-  const safePage = Math.min(page, totalPages);
-  const visibleReels = useMemo(
-    () => reels.slice((safePage - 1) * pageSize, safePage * pageSize),
-    [reels, safePage, pageSize]
-  );
-  const visibleIds = useMemo(() => visibleReels.map((r) => r.id), [visibleReels]);
-  const allMatchingIds = useMemo(() => reels.map((r) => r.id), [reels]);
   const selectedSet = useMemo(() => new Set(selection.selectedIds), [selection.selectedIds]);
-
-  const allVisibleSelected =
-    visibleIds.length > 0 && visibleIds.every((id) => selectedSet.has(id));
 
   const selectedReels = useMemo(
     () => reels.filter((r) => selectedSet.has(r.id)),
@@ -255,19 +171,8 @@ export function ReelsScreen({
   );
 
   const scrollToAndHighlight = (id: number) => {
-    const idx = reels.findIndex((r) => r.id === id);
-    if (idx !== -1) {
-      const targetPage = Math.floor(idx / pageSize) + 1;
-      setPage(targetPage);
-    }
-    window.setTimeout(() => {
-      const el = rowRefs.current[id];
-      if (el) {
-        el.scrollIntoView({ behavior: "smooth", block: "center" });
-      }
-      setHighlightedId(id);
-      window.setTimeout(() => setHighlightedId((cur) => (cur === id ? null : cur)), 2500);
-    }, 60);
+    setHighlightedId(id);
+    window.setTimeout(() => setHighlightedId((cur) => (cur === id ? null : cur)), 2500);
   };
 
   const handleSubmitLinks = async (e: React.FormEvent) => {
@@ -378,47 +283,15 @@ export function ReelsScreen({
   };
 
   const exportCsv = (subset?: ReelListItem[]) => {
-    const rowsSource = subset ?? reels;
-    const header = [
-      "Shortcode",
-      "URL",
-      "Campaign",
-      "Clipper",
-      "Owner",
-      "Posted",
-      "Current Views",
-      "Raw Views",
-      "Counted Views",
-      "24h Velocity",
-      "Status",
-      "Fetch State",
-      "Source",
-      "Confidence",
-      "Payout",
-      "Last Error",
-    ];
-    const rows = rowsSource.map((r) => [
-      r.shortcode,
-      r.url,
-      `"${r.campaign_name.replace(/"/g, '""')}"`,
-      `"${r.clipper_name.replace(/"/g, '""')}"`,
-      r.owner_username ?? "",
-      r.posted_at ?? "",
-      String(r.current_views),
-      String(r.gained_views),
-      String(r.counted_views ?? r.gained_views),
-      String(r.velocity_24h),
-      r.status,
-      r.fetch_state,
-      r.source_provider ?? "",
-      r.confidence ?? "",
-      String(r.payout),
-      `"${(r.last_error ?? "").replace(/"/g, '""')}"`,
-    ]);
-    void downloadTextAsCsv(
-      subset ? "cliptrack-selected-reels.csv" : "cliptrack-reels.csv",
-      [header.join(","), ...rows.map((r) => r.join(","))].join("\n")
-    );
+    void runExportWithDialog({
+      scope: "reels",
+      format: "csv",
+      range_expr: rangeExpr,
+      campaign_id: campaignFilter,
+      clipper_id: clipperFilter,
+      needs_manual_only: needsManualOnly,
+      reel_ids: subset?.map((r) => r.id),
+    });
   };
 
   return (
@@ -616,295 +489,42 @@ export function ReelsScreen({
             />
             <span>Needs manual check</span>
           </label>
-          <button
-            type="button"
-            onClick={() => exportCsv()}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs bg-white/5 hover:bg-white/10 text-slate-200 border border-white/10"
-          >
-            <Download className="w-3.5 h-3.5" />
-            Export CSV
-          </button>
+          <ExportSplitButton
+            scope="reels"
+            rangeExpr={rangeExpr}
+            campaignId={campaignFilter}
+            clipperId={clipperFilter}
+            needsManualOnly={needsManualOnly}
+            selectedReelIds={selection.selectedIds}
+          />
         </div>
       </div>
 
-      {/* Select-all across pages banner */}
-      {allVisibleSelected && reels.length > visibleReels.length && selectedSet.size < reels.length && (
-        <div className="px-4 py-2 rounded-2xl bg-cyan-400/10 border border-cyan-400/30 text-xs text-cyan-100 flex items-center justify-between">
-          <span>All {visibleReels.length} reels on this page are selected.</span>
-          <button
-            type="button"
-            onClick={() => setSelection({ selectedIds: allMatchingIds, anchorId: null })}
-            className="font-semibold text-cyan-300 hover:underline"
-          >
-            Select all {reels.length} matching reels
-          </button>
+      {/* Reels Table (Virtualized, Container-Responsive) */}
+      {error ? (
+        <div className="glass-panel p-8 text-center text-xs text-rose-300">{error}</div>
+      ) : loading && reels.length === 0 ? (
+        <div className="glass-panel p-8 text-center text-xs text-slate-400">Loading reels...</div>
+      ) : reels.length === 0 ? (
+        <div className="glass-panel p-10 text-center space-y-2">
+          <Film className="w-8 h-8 text-slate-500 mx-auto" />
+          <h4 className="text-sm font-medium text-white">No reels match this filter</h4>
+          <p className="text-xs text-slate-400">
+            Paste one or more Instagram Reel links above and click Add &amp; Track Reels.
+          </p>
         </div>
+      ) : (
+        <ReelsTable
+          reels={reels}
+          selection={selection}
+          onChangeSelection={setSelection}
+          highlightedId={highlightedId}
+          refreshingId={refreshingId}
+          onOpenReel={setSelectedReelId}
+          onRefreshRow={(e, id) => void handleRefreshRow(e, id)}
+          onOpenClipperProfile={onOpenClipperProfile}
+        />
       )}
-
-      {/* Reels Table */}
-      <div className="glass-panel overflow-hidden">
-        {error ? (
-          <div className="p-8 text-center text-xs text-rose-300">{error}</div>
-        ) : loading && reels.length === 0 ? (
-          <div className="p-8 text-center text-xs text-slate-400">Loading reels...</div>
-        ) : reels.length === 0 ? (
-          <div className="p-10 text-center space-y-2">
-            <Film className="w-8 h-8 text-slate-500 mx-auto" />
-            <h4 className="text-sm font-medium text-white">No reels match this filter</h4>
-            <p className="text-xs text-slate-400">
-              Paste one or more Instagram Reel links above and click Add & Track Reels.
-            </p>
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="text-slate-400 border-b border-white/10 bg-white/[0.02]">
-                <tr>
-                  <th className="py-3 pl-4 pr-2 w-8">
-                    <input
-                      type="checkbox"
-                      aria-label="Select all visible reels"
-                      checked={allVisibleSelected}
-                      onChange={() =>
-                        setSelection((prev) => ({
-                          selectedIds: toggleSelectAllInView(prev.selectedIds, visibleIds),
-                          anchorId: prev.anchorId,
-                        }))
-                      }
-                      className="accent-cyan-400 rounded cursor-pointer"
-                    />
-                  </th>
-                  <th className="py-3 px-3">Reel</th>
-                  <th className="py-3 px-3">Clipper</th>
-                  <th className="py-3 px-3">Posted</th>
-                  <th className="py-3 px-3 text-right">Current</th>
-                  <th className="py-3 px-3 text-right">Raw Views</th>
-                  <th
-                    className="py-3 px-3 text-right"
-                    title="Views counted for this window after campaign minimum & counting rule (Exact / Step / Tiers)"
-                  >
-                    Counted Views
-                  </th>
-                  <th className="py-3 px-3 text-right">24h Vel</th>
-                  <th className="py-3 px-3 w-20">Trend</th>
-                  <th className="py-3 px-3">Progress & Status</th>
-                  <th className="py-3 px-3">Source</th>
-                  <th className="py-3 px-4 text-right">Action</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-white/5 tabular-nums">
-                {visibleReels.map((r) => {
-                  const unresolvedFlags = r.flags.filter((f) => !f.resolved);
-                  const isSelected = selectedSet.has(r.id);
-                  const isHighlighted = highlightedId === r.id;
-                  return (
-                    <tr
-                      key={r.id}
-                      ref={(el) => {
-                        rowRefs.current[r.id] = el;
-                      }}
-                      onClick={(e) => {
-                        if (e.shiftKey || e.ctrlKey || e.metaKey) {
-                          e.preventDefault();
-                          setSelection((prev) =>
-                            applySelectionClick(prev, visibleIds, r.id, {
-                              shiftKey: e.shiftKey,
-                              ctrlOrMetaKey: e.ctrlKey || e.metaKey,
-                            })
-                          );
-                          return;
-                        }
-                        setSelectedReelId(r.id);
-                      }}
-                      className={`cursor-pointer transition-colors ${
-                        isHighlighted
-                          ? "bg-cyan-400/25 ring-1 ring-inset ring-cyan-300"
-                          : isSelected
-                            ? "bg-cyan-400/10"
-                            : "hover:bg-white/[0.05]"
-                      }`}
-                    >
-                      <td
-                        className="py-3 pl-4 pr-2"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setSelection((prev) =>
-                            applySelectionClick(prev, visibleIds, r.id, {
-                              shiftKey: e.shiftKey,
-                              ctrlOrMetaKey: e.ctrlKey || e.metaKey,
-                            })
-                          );
-                        }}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={isSelected}
-                          onChange={() => {}}
-                          aria-label={`Select ${r.shortcode}`}
-                          className="accent-cyan-400 rounded cursor-pointer"
-                        />
-                      </td>
-                      <td className="py-3 px-3">
-                        <div className="flex items-center gap-3 min-w-[180px]">
-                          {r.thumbnail_url ? (
-                            <img
-                              src={r.thumbnail_url}
-                              alt={r.shortcode}
-                              className="w-9 h-12 rounded-lg object-cover bg-white/10 shrink-0"
-                            />
-                          ) : (
-                            <div className="w-9 h-12 rounded-lg bg-white/10 flex items-center justify-center shrink-0">
-                              <Film className="w-4 h-4 text-slate-400" />
-                            </div>
-                          )}
-                          <div className="min-w-0">
-                            <div className="font-medium text-white truncate">{r.shortcode}</div>
-                            <div className="text-[11px] text-slate-400 truncate max-w-[160px]">
-                              {r.owner_username ? `@${r.owner_username}` : r.campaign_name}
-                            </div>
-                          </div>
-                        </div>
-                      </td>
-                      <td className="py-3 px-3">
-                        {r.clipper_id === null ? (
-                          <span className="px-2 py-0.5 rounded-full text-[10px] bg-amber-500/15 text-amber-200 border border-amber-400/30">
-                            Unassigned
-                          </span>
-                        ) : onOpenClipperProfile ? (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onOpenClipperProfile(r.clipper_id as number);
-                            }}
-                            title="View clipper profile, followers & trust score"
-                            className="text-slate-200 hover:text-cyan-300 hover:underline transition-colors text-left"
-                          >
-                            {r.clipper_name}
-                          </button>
-                        ) : (
-                          <span className="text-slate-200">{r.clipper_name}</span>
-                        )}
-                      </td>
-                      <td className="py-3 px-3 text-slate-400">
-                        {r.posted_at ? new Date(r.posted_at).toLocaleDateString() : "Pending"}
-                      </td>
-                      <td className="py-3 px-3 text-right font-medium text-white">
-                        {r.current_views.toLocaleString()}
-                      </td>
-                      <td className="py-3 px-3 text-right font-medium text-cyan-300">
-                        +{r.gained_views.toLocaleString()}
-                      </td>
-                      <td
-                        className="py-3 px-3 text-right"
-                        title={
-                          r.view_counting_mode === "STEP"
-                            ? `Step ${r.view_step ?? ""} (min ${r.min_views_for_payout ?? 0}) — counted for this window`
-                            : r.view_counting_mode === "TIERS"
-                              ? `Custom tiers (min ${r.min_views_for_payout ?? 0}) — counted for this window`
-                              : `Exact (min ${r.min_views_for_payout ?? 0}) — counted for this window`
-                        }
-                      >
-                        <div className="font-medium text-emerald-300">
-                          {(r.counted_views ?? r.gained_views).toLocaleString()}
-                        </div>
-                        {r.below_minimum && (r.views_needed_for_minimum ?? 0) > 0 && (
-                          <div className="text-[10px] text-amber-300 mt-0.5">
-                            Below minimum, needs {(r.views_needed_for_minimum ?? 0).toLocaleString()} more
-                          </div>
-                        )}
-                      </td>
-                      <td className="py-3 px-3 text-right text-slate-300">
-                        +{r.velocity_24h.toLocaleString()}
-                      </td>
-                      <td className="py-3 px-3">
-                        <div className="w-16 h-7">
-                          {r.sparkline.length > 1 ? (
-                            <ResponsiveContainer width="100%" height="100%">
-                              <LineChart data={r.sparkline.map((v, i) => ({ i, v }))}>
-                                <Line type="monotone" dataKey="v" stroke="#22D3EE" strokeWidth={1.6} dot={false} />
-                              </LineChart>
-                            </ResponsiveContainer>
-                          ) : (
-                            <span className="text-slate-500">—</span>
-                          )}
-                        </div>
-                      </td>
-                      <td className="py-3 px-3">
-                        <div className="flex flex-wrap items-center gap-1">
-                          {fetchStateBadge(r, (e, id) => void handleRefreshRow(e, id))}
-                          <span className="px-2 py-0.5 rounded-full text-[10px] bg-white/10 text-slate-200 capitalize">
-                            {r.status === "needs_owner" ? "Needs owner" : r.status}
-                          </span>
-                          {unresolvedFlags.map((f) => (
-                            <span
-                              key={f.id}
-                              title={f.message}
-                              className="px-2 py-0.5 rounded-full text-[10px] bg-amber-500/20 text-amber-200 border border-amber-400/40"
-                            >
-                              {f.type}
-                            </span>
-                          ))}
-                        </div>
-                      </td>
-                      <td className="py-3 px-3">{confidenceBadge(r.confidence, r.source_provider)}</td>
-                      <td className="py-3 px-4 text-right">
-                        <button
-                          type="button"
-                          onClick={(e) => void handleRefreshRow(e, r.id)}
-                          disabled={refreshingId === r.id}
-                          title="Refresh this reel now"
-                          className="p-1.5 rounded-xl bg-white/5 hover:bg-white/15 text-cyan-300"
-                        >
-                          <RefreshCw className={`w-3.5 h-3.5 ${refreshingId === r.id ? "animate-spin" : ""}`} />
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-
-        {reels.length > pageSize && (
-          <div className="px-4 py-3 border-t border-white/10 flex items-center justify-between text-xs text-slate-400">
-            <span>
-              Page {safePage} of {totalPages} ({reels.length} reels)
-            </span>
-            <div className="flex items-center gap-2">
-              <select
-                value={pageSize}
-                onChange={(e) => {
-                  setPageSize(Number(e.target.value));
-                  setPage(1);
-                }}
-                className="glass-input px-2 py-1 text-xs text-slate-200"
-              >
-                <option value={25} className="bg-slate-900">25 / page</option>
-                <option value={50} className="bg-slate-900">50 / page</option>
-                <option value={100} className="bg-slate-900">100 / page</option>
-              </select>
-              <button
-                type="button"
-                disabled={safePage <= 1}
-                onClick={() => setPage((p) => Math.max(1, p - 1))}
-                className="px-2.5 py-1 rounded-lg bg-white/5 disabled:opacity-40"
-              >
-                Prev
-              </button>
-              <button
-                type="button"
-                disabled={safePage >= totalPages}
-                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                className="px-2.5 py-1 rounded-lg bg-white/5 disabled:opacity-40"
-              >
-                Next
-              </button>
-            </div>
-          </div>
-        )}
-      </div>
 
       {/* Floating Glass Action Bar */}
       {selection.selectedIds.length > 0 && (

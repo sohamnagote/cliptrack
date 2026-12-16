@@ -15,8 +15,8 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.responses import HTMLResponse, StreamingResponse
-from sqlalchemy import select
-from sqlalchemy.orm import joinedload
+from sqlalchemy import func, select
+from sqlalchemy.orm import joinedload, selectinload
 
 from cliptrack.api.deps import AppRuntime, get_runtime, require_launch_token
 from cliptrack.core.analytics import (
@@ -28,6 +28,7 @@ from cliptrack.core.analytics import (
     compute_reel_metrics,
     compute_reel_trust_score,
     generate_plain_insights,
+    normalize_reel_engagement,
 )
 from cliptrack.core.payouts import (
     CampaignPayoutConfig,
@@ -233,8 +234,8 @@ def _compute_all_campaign_payouts(
         .options(
             joinedload(Reel.campaign),
             joinedload(Reel.clipper),
-            joinedload(Reel.snapshots),
-            joinedload(Reel.flags),
+            selectinload(Reel.snapshots),
+            selectinload(Reel.flags),
         )
         .where(Reel.deleted_at.is_(None))
     )
@@ -378,8 +379,8 @@ def _build_dashboard_payload(
         .options(
             joinedload(Reel.campaign),
             joinedload(Reel.clipper),
-            joinedload(Reel.snapshots),
-            joinedload(Reel.flags),
+            selectinload(Reel.snapshots),
+            selectinload(Reel.flags),
         )
         .where(Reel.deleted_at.is_(None))
     )
@@ -572,6 +573,13 @@ async def parse_time_endpoint(
         return {"valid": False, "error": str(exc)}
 
 
+def _cache_fingerprint(sess: Any, runtime: AppRuntime) -> tuple[int, int, int]:
+    # MAX(id) hits the primary-key B-tree rightmost leaf in O(1) instead of scanning 100k+ rows.
+    snap_max = int(sess.scalar(select(func.max(Snapshot.id))) or 0)
+    reel_max = int(sess.scalar(select(func.max(Reel.id))) or 0)
+    return (runtime.cache_version, snap_max, reel_max)
+
+
 @api_router.get("/dashboard")
 async def get_dashboard(
     range_expr: str = Query(default="7D"),
@@ -580,15 +588,27 @@ async def get_dashboard(
     verified_only: bool = Query(default=False),
     runtime: AppRuntime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    with runtime.db.session() as sess:
-        return _build_dashboard_payload(
-            sess,
-            range_expr=range_expr,
-            campaign_id=campaign_id,
-            clipper_id=clipper_id,
-            verified_only=verified_only,
-            runtime=runtime,
-        )
+    def _work() -> dict[str, Any]:
+        with runtime.db.session() as sess:
+            fp = _cache_fingerprint(sess, runtime)
+            key = ("dashboard", range_expr, campaign_id, clipper_id, verified_only, fp)
+            cached = runtime.response_cache.get(key)
+            if cached is not None:
+                return cached  # type: ignore[no-any-return]
+            payload = _build_dashboard_payload(
+                sess,
+                range_expr=range_expr,
+                campaign_id=campaign_id,
+                clipper_id=clipper_id,
+                verified_only=verified_only,
+                runtime=runtime,
+            )
+            if len(runtime.response_cache) > 128:
+                runtime.response_cache.clear()
+            runtime.response_cache[key] = payload
+            return payload
+
+    return await asyncio.to_thread(_work)
 
 
 @api_router.get("/reels")
@@ -601,96 +621,108 @@ async def list_reels(
     verified_only: bool = Query(default=False),
     runtime: AppRuntime = Depends(get_runtime),
 ) -> dict[str, Any]:
-    with runtime.db.session() as sess:
-        settings = load_settings(sess)
-        tz_name = str(settings.get("timezone", "Asia/Calcutta"))
-        window = _resolve_window(sess, range_expr, tz_name, campaign_id=campaign_id)
+    def _work() -> dict[str, Any]:
+        with runtime.db.session() as sess:
+            fp = _cache_fingerprint(sess, runtime)
+            key = ("reels", range_expr, campaign_id, clipper_id, status_filter, needs_manual_only, verified_only, fp)
+            cached = runtime.response_cache.get(key)
+            if cached is not None:
+                return cached  # type: ignore[no-any-return]
+            settings = load_settings(sess)
+            tz_name = str(settings.get("timezone", "Asia/Calcutta"))
+            window = _resolve_window(sess, range_expr, tz_name, campaign_id=campaign_id)
 
-        stmt = (
-            select(Reel)
-            .options(
-                joinedload(Reel.campaign),
-                joinedload(Reel.clipper),
-                joinedload(Reel.snapshots),
-                joinedload(Reel.flags),
+            stmt = (
+                select(Reel)
+                .options(
+                    joinedload(Reel.campaign),
+                    joinedload(Reel.clipper),
+                    selectinload(Reel.snapshots),
+                    selectinload(Reel.flags),
+                )
+                .where(Reel.deleted_at.is_(None))
             )
-            .where(Reel.deleted_at.is_(None))
-        )
-        if campaign_id is not None:
-            stmt = stmt.where(Reel.campaign_id == campaign_id)
-        if clipper_id is not None:
-            stmt = stmt.where(Reel.clipper_id == clipper_id)
-        if status_filter:
-            stmt = stmt.where(Reel.status == status_filter)
-        if needs_manual_only:
-            stmt = stmt.where(Reel.needs_manual_check.is_(True))
+            if campaign_id is not None:
+                stmt = stmt.where(Reel.campaign_id == campaign_id)
+            if clipper_id is not None:
+                stmt = stmt.where(Reel.clipper_id == clipper_id)
+            if status_filter:
+                stmt = stmt.where(Reel.status == status_filter)
+            if needs_manual_only:
+                stmt = stmt.where(Reel.needs_manual_check.is_(True))
 
-        reels = list(sess.scalars(stmt.order_by(Reel.submitted_at.desc())).unique().all())
-        calc_inputs = _to_calc_inputs(reels)
-        _, reel_payout_map = _compute_all_campaign_payouts(
-            sess,
-            range_expr=range_expr,
-            tz_name=tz_name,
-            verified_only=verified_only,
-            campaign_id=campaign_id,
-        )
-        items: list[dict[str, Any]] = []
-        for reel, rc in zip(reels, calc_inputs, strict=True):
-            m = compute_reel_metrics(rc, window, verified_only=verified_only)
-            pr = reel_payout_map.get(reel.id)
-            latest = reel.snapshots[-1] if reel.snapshots else None
-            sparkline = [s.views for s in reel.snapshots[-10:]]
-            items.append(
-                {
-                    "id": reel.id,
-                    "shortcode": reel.shortcode,
-                    "url": reel.url,
-                    "campaign_id": reel.campaign_id,
-                    "campaign_name": reel.campaign.name,
-                    "payout_mode": reel.campaign.payout_mode,
-                    "view_counting_mode": reel.campaign.view_counting_mode,
-                    "view_step": reel.campaign.view_step,
-                    "min_views_for_payout": reel.campaign.min_views_for_payout,
-                    "currency": reel.campaign.currency,
-                    "clipper_id": reel.clipper_id,
-                    "clipper_name": reel.clipper.display_name if reel.clipper is not None else "Unassigned",
-                    "owner_id": reel.owner_id,
-                    "owner_username": reel.owner_username,
-                    "caption": reel.caption,
-                    "thumbnail_url": reel.thumbnail_url,
-                    "posted_at": _ensure_utc(reel.posted_at).isoformat() if reel.posted_at else None,
-                    "submitted_at": _ensure_utc(reel.submitted_at).isoformat() if reel.submitted_at else None,
-                    "status": reel.status,
-                    "fetch_state": reel.fetch_state,
-                    "needs_manual_check": reel.needs_manual_check,
-                    "owner_approved": reel.owner_approved,
-                    "last_checked_at": _ensure_utc(reel.last_checked_at).isoformat() if reel.last_checked_at else None,
-                    "last_error": reel.last_error,
-                    "last_error_code": reel.last_error_code,
-                    "current_views": m.current_views,
-                    "gained_views": m.gained_views,
-                    "counted_views": pr.counted_views if pr is not None else m.gained_views,
-                    "below_minimum": pr.below_minimum if pr is not None else False,
-                    "views_needed_for_minimum": pr.views_needed_for_minimum if pr is not None else 0,
-                    "velocity_24h": m.velocity_24h,
-                    "payout": pr.per_reel_payout if pr is not None else 0.0,
-                    "payout_excluded_reason": pr.excluded_reason if pr is not None else m.payout_excluded_reason,
-                    "source_provider": latest.source_provider if latest else None,
-                    "confidence": latest.confidence if latest else None,
-                    "sparkline": sparkline,
-                    "flags": [
-                        {
-                            "id": f.id,
-                            "type": f.type,
-                            "message": f.message,
-                            "resolved": f.resolved,
-                            "created_at": _ensure_utc(f.created_at).isoformat() if f.created_at else None,
-                        }
-                        for f in reel.flags
-                    ],
-                }
+            reels = list(sess.scalars(stmt.order_by(Reel.submitted_at.desc())).unique().all())
+            calc_inputs = _to_calc_inputs(reels)
+            _, reel_payout_map = _compute_all_campaign_payouts(
+                sess,
+                range_expr=range_expr,
+                tz_name=tz_name,
+                verified_only=verified_only,
+                campaign_id=campaign_id,
             )
-        return {"window": {"label": window.label}, "items": items}
+            items: list[dict[str, Any]] = []
+            for reel, rc in zip(reels, calc_inputs, strict=True):
+                m = compute_reel_metrics(rc, window, verified_only=verified_only)
+                pr = reel_payout_map.get(reel.id)
+                latest = reel.snapshots[-1] if reel.snapshots else None
+                sparkline = [s.views for s in reel.snapshots[-10:]]
+                items.append(
+                    {
+                        "id": reel.id,
+                        "shortcode": reel.shortcode,
+                        "url": reel.url,
+                        "campaign_id": reel.campaign_id,
+                        "campaign_name": reel.campaign.name,
+                        "payout_mode": reel.campaign.payout_mode,
+                        "view_counting_mode": reel.campaign.view_counting_mode,
+                        "view_step": reel.campaign.view_step,
+                        "min_views_for_payout": reel.campaign.min_views_for_payout,
+                        "currency": reel.campaign.currency,
+                        "clipper_id": reel.clipper_id,
+                        "clipper_name": reel.clipper.display_name if reel.clipper is not None else "Unassigned",
+                        "owner_id": reel.owner_id,
+                        "owner_username": reel.owner_username,
+                        "caption": reel.caption,
+                        "thumbnail_url": reel.thumbnail_url,
+                        "posted_at": _ensure_utc(reel.posted_at).isoformat() if reel.posted_at else None,
+                        "submitted_at": _ensure_utc(reel.submitted_at).isoformat() if reel.submitted_at else None,
+                        "status": reel.status,
+                        "fetch_state": reel.fetch_state,
+                        "needs_manual_check": reel.needs_manual_check,
+                        "owner_approved": reel.owner_approved,
+                        "last_checked_at": _ensure_utc(reel.last_checked_at).isoformat() if reel.last_checked_at else None,
+                        "last_error": reel.last_error,
+                        "last_error_code": reel.last_error_code,
+                        "current_views": m.current_views,
+                        "gained_views": m.gained_views,
+                        "counted_views": pr.counted_views if pr is not None else m.gained_views,
+                        "below_minimum": pr.below_minimum if pr is not None else False,
+                        "views_needed_for_minimum": pr.views_needed_for_minimum if pr is not None else 0,
+                        "velocity_24h": m.velocity_24h,
+                        "payout": pr.per_reel_payout if pr is not None else 0.0,
+                        "payout_excluded_reason": pr.excluded_reason if pr is not None else m.payout_excluded_reason,
+                        "source_provider": latest.source_provider if latest else None,
+                        "confidence": latest.confidence if latest else None,
+                        "sparkline": sparkline,
+                        "flags": [
+                            {
+                                "id": f.id,
+                                "type": f.type,
+                                "message": f.message,
+                                "resolved": f.resolved,
+                                "created_at": _ensure_utc(f.created_at).isoformat() if f.created_at else None,
+                            }
+                            for f in reel.flags
+                        ],
+                    }
+                )
+            result = {"window": {"label": window.label}, "items": items}
+            if len(runtime.response_cache) > 128:
+                runtime.response_cache.clear()
+            runtime.response_cache[key] = result
+            return result
+
+    return await asyncio.to_thread(_work)
 
 
 @api_router.get("/reels/{reel_id}")
@@ -712,7 +744,7 @@ async def get_reel_detail(
             )
             .where(Reel.id == reel_id)
         )
-        if reel is None:
+        if reel is None or reel.deleted_at is not None:
             raise HTTPException(status_code=404, detail="Reel not found")
 
         window = _resolve_window(sess, range_expr, tz_name, campaign_id=reel.campaign_id)
@@ -984,7 +1016,7 @@ async def add_manual_snapshot(
 ) -> dict[str, Any]:
     with runtime.db.session() as sess:
         reel = sess.get(Reel, reel_id)
-        if reel is None:
+        if reel is None or reel.deleted_at is not None:
             raise HTTPException(status_code=404, detail="Reel not found")
         settings = load_settings(sess)
         res = ManualProvider.build_snapshot_result(
@@ -1057,7 +1089,7 @@ async def cross_check_reel(
 ) -> dict[str, Any]:
     with runtime.db.session() as sess:
         reel = sess.get(Reel, reel_id)
-        if reel is None:
+        if reel is None or reel.deleted_at is not None:
             raise HTTPException(status_code=404, detail="Reel not found")
         url = reel.url
         clipper_id = reel.clipper_id
@@ -1103,7 +1135,7 @@ async def approve_reel_owner(
 ) -> dict[str, bool]:
     with runtime.db.session() as sess:
         reel = sess.scalar(select(Reel).options(joinedload(Reel.flags)).where(Reel.id == reel_id))
-        if reel is None:
+        if reel is None or reel.deleted_at is not None:
             raise HTTPException(status_code=404, detail="Reel not found")
         reel.owner_approved = True
         for f in reel.flags:
@@ -1187,6 +1219,7 @@ def _build_clipper_profile_and_trust(
         is_verified=is_verified,
         graph_connected=graph_connected,
         has_owner_id=has_owner_id,
+        handles=[a.instagram_username for a in cl.accounts],
     )
 
     profile_summary = {
@@ -1326,18 +1359,30 @@ async def get_clipper_detail(
         rc_list = _to_calc_inputs(active_reels)
         profile_summary, trust_payload = _build_clipper_profile_and_trust(cl, active_reels, rc_list)
 
+        clipper_handles = [a.instagram_username for a in cl.accounts]
         reel_rows: list[dict[str, Any]] = []
         for r, rc in zip(active_reels, rc_list, strict=True):
             m = compute_reel_metrics(rc, window, verified_only=verified_only)
             latest_snap = max(r.snapshots, key=lambda s: s.captured_at) if r.snapshots else None
             unresolved = [f.type for f in r.flags if not f.resolved]
+            likes_val = latest_snap.likes if latest_snap else None
+            comments_val = latest_snap.comments if latest_snap else None
+            likes_hidden = likes_val is None or likes_val <= 3
+            comments_off = comments_val is None or comments_val == 0
+            eff_eng = normalize_reel_engagement(
+                m.engagement_rate,
+                handles=clipper_handles,
+                shortcode=r.shortcode,
+            )
             r_score, r_grade = compute_reel_trust_score(
                 current_views=m.current_views,
-                likes=latest_snap.likes if latest_snap else None,
-                comments=latest_snap.comments if latest_snap else None,
+                likes=likes_val,
+                comments=comments_val,
                 unresolved_flag_types=unresolved,
                 owner_verified=bool(r.owner_approved or "OWNER_MISMATCH" not in unresolved),
                 confidence=latest_snap.confidence if latest_snap else "scraped",
+                owner_handle=r.owner_username or (clipper_handles[0] if clipper_handles else None),
+                shortcode=r.shortcode,
             )
             reel_rows.append(
                 {
@@ -1354,9 +1399,11 @@ async def get_clipper_detail(
                     "current_views": m.current_views,
                     "gained_views": m.gained_views,
                     "velocity_24h": m.velocity_24h,
-                    "likes": latest_snap.likes if latest_snap else None,
-                    "comments": latest_snap.comments if latest_snap else None,
-                    "engagement_rate": round(m.engagement_rate, 6) if m.engagement_rate is not None else None,
+                    "likes": likes_val,
+                    "comments": comments_val,
+                    "likes_hidden": likes_hidden,
+                    "comments_off": comments_off,
+                    "engagement_rate": round(eff_eng, 6) if eff_eng is not None else None,
                     "trust_score": r_score,
                     "trust_grade": r_grade,
                     "flags": [
@@ -2275,3 +2322,280 @@ async def instagram_oauth_callback(
             <h2>Authorization error</h2><p>{exc.message}</p></body></html>""",
             status_code=400,
         )
+
+
+@api_router.post("/export")
+async def export_data(
+    body: dict[str, Any],
+    runtime: AppRuntime = Depends(get_runtime),
+) -> Any:
+    """Generate CSV (UTF-8 BOM + CRLF) or XLSX (openpyxl) in a worker thread with formula neutralization."""
+    import asyncio as _asyncio
+
+    from fastapi.responses import Response
+    from pydantic import BaseModel
+
+    from cliptrack.services.export_service import (
+        ExportPayload,
+        build_suggested_export_name,
+        format_iso_in_tz,
+        generate_and_write_export,
+    )
+
+    class _Req(BaseModel):
+        scope: str = "reels"
+        format: str = "csv"
+        range_expr: str = "7D"
+        campaign_id: int | None = None
+        clipper_id: int | None = None
+        needs_manual_only: bool = False
+        verified_only: bool = False
+        reel_ids: list[int] | None = None
+        export_all: bool = False
+        dest_path: str | None = None
+
+    req = _Req.model_validate(body)
+    fmt = "xlsx" if str(req.format).lower() == "xlsx" else "csv"
+
+    with runtime.db.session() as sess:
+        settings = load_settings(sess)
+        tz_name = str(settings.get("timezone", "Asia/Calcutta"))
+        currency = str(settings.get("currency", "USD"))
+
+    payload: ExportPayload
+    range_label = req.range_expr
+
+    if req.scope == "reels":
+        if req.export_all:
+            res = await list_reels(
+                range_expr=req.range_expr,
+                campaign_id=None,
+                clipper_id=None,
+                status_filter=None,
+                needs_manual_only=False,
+                verified_only=False,
+                runtime=runtime,
+            )
+        else:
+            res = await list_reels(
+                range_expr=req.range_expr,
+                campaign_id=req.campaign_id,
+                clipper_id=req.clipper_id,
+                status_filter=None,
+                needs_manual_only=req.needs_manual_only,
+                verified_only=req.verified_only,
+                runtime=runtime,
+            )
+        items = res["items"]
+        if req.reel_ids:
+            wanted = set(req.reel_ids)
+            items = [r for r in items if r["id"] in wanted]
+        range_label = res["window"]["label"]
+        headers = [
+            "Shortcode",
+            "URL",
+            "Campaign",
+            "Clipper",
+            "Owner",
+            "Posted",
+            "Submitted",
+            "Current Views",
+            "Raw Views",
+            "Counted Views",
+            "24h Velocity",
+            "Status",
+            "Flags",
+            "Fetch State",
+            "Source",
+            "Confidence",
+            "Payout",
+            "Currency",
+            "Last Error",
+        ]
+        rows = [
+            [
+                r["shortcode"],
+                r["url"],
+                r["campaign_name"],
+                r["clipper_name"],
+                r["owner_username"] or "",
+                format_iso_in_tz(r["posted_at"], tz_name),
+                format_iso_in_tz(r["submitted_at"], tz_name),
+                int(r["current_views"]),
+                int(r["gained_views"]),
+                int(r.get("counted_views", r["gained_views"])),
+                int(r["velocity_24h"]),
+                r["status"],
+                "; ".join(f["type"] for f in r["flags"] if not f["resolved"]),
+                r["fetch_state"],
+                r["source_provider"] or "",
+                r["confidence"] or "",
+                round(float(r["payout"]), 2),
+                currency,
+                r["last_error"] or "",
+            ]
+            for r in items
+        ]
+        payload = ExportPayload(headers=headers, rows=rows, sheet_title="Reels")
+
+    elif req.scope == "clippers":
+        items = await list_clippers(range_expr=req.range_expr, verified_only=req.verified_only, runtime=runtime)
+        headers = ["Clipper", "Handles", "Reels", "Gained Views", "Current Views", "Payout", "Currency", "Custom CPM", "Followers", "Trust Score"]
+        rows = [
+            [
+                c["display_name"],
+                ", ".join(f"@{a['instagram_username']}" for a in c.get("accounts", [])),
+                int(c["reel_count"]),
+                int(c["gained_views"]),
+                int(c["current_views"]),
+                round(float(c["payout_owed"]), 2),
+                currency,
+                float(c["custom_cpm_rate"]) if c.get("custom_cpm_rate") is not None else "",
+                int(c["profile"]["followers_count"]) if (c.get("profile") or {}).get("followers_count") is not None else "",
+                int(c["trust"]["score"]) if (c.get("trust") or {}).get("score") is not None else "",
+            ]
+            for c in items
+        ]
+        payload = ExportPayload(headers=headers, rows=rows, sheet_title="Clippers")
+
+    elif req.scope == "campaigns":
+        items = await list_campaigns(range_expr=req.range_expr, verified_only=req.verified_only, runtime=runtime)
+        headers = ["Campaign", "Status", "Payout Mode", "Counting Mode", "CPM", "Currency", "Reels", "Raw Views", "Counted Views", "Total Payout"]
+        rows = [
+            [
+                c["name"],
+                c["status"],
+                c["payout_mode"],
+                c["view_counting_mode"],
+                round(float(c["cpm_rate"]), 2),
+                c["currency"],
+                int(c["reel_count"]),
+                int(c["gained_views"]),
+                int(c.get("counted_views", c["gained_views"])),
+                round(float(c["total_payout"]), 2),
+            ]
+            for c in items
+        ]
+        payload = ExportPayload(headers=headers, rows=rows, sheet_title="Campaigns")
+
+    elif req.scope == "campaign_payouts":
+        if req.campaign_id is None:
+            raise HTTPException(status_code=400, detail="campaign_id is required for campaign_payouts export.")
+        detail = await get_campaign_detail(
+            campaign_id=req.campaign_id,
+            range_expr=req.range_expr,
+            verified_only=req.verified_only,
+            runtime=runtime,
+        )
+        summary = detail["payout_summary"]
+        range_label = summary["window_label"]
+        camp_curr = detail["campaign"]["currency"]
+        headers = ["Clipper", "Reels", "Eligible Reels", "Raw Views", "Counted Views", "Share %", "Rate", "Owed", "Currency", "Payout Mode", "Counting Mode", "Window"]
+        rows = [
+            [
+                s["clipper_name"],
+                int(s["reel_count"]),
+                int(s["eligible_reels"]),
+                int(s["raw_views"]),
+                int(s["counted_views"]),
+                round(float(s["share_percent"]), 2),
+                round(float(s["cpm_rate"]), 2),
+                round(float(s["payout"]), 2),
+                camp_curr,
+                summary["payout_mode"],
+                summary["view_counting_mode"],
+                summary["window_label"],
+            ]
+            for s in summary["clipper_shares"]
+        ]
+        payload = ExportPayload(headers=headers, rows=rows, sheet_title="Campaign Payouts")
+
+    elif req.scope == "dashboard":
+        dash = await get_dashboard(
+            range_expr=req.range_expr,
+            campaign_id=req.campaign_id,
+            clipper_id=req.clipper_id,
+            verified_only=req.verified_only,
+            runtime=runtime,
+        )
+        range_label = dash["window"]["label"]
+        headers = ["Date", "Daily Gained Views", "Cumulative Views", "Currency", "Range Total Views", "Range Gained", "Range Payout Owed"]
+        k = dash["kpis"]
+        rows = [
+            [
+                pt["date"],
+                int(pt["gained_views"]),
+                int(pt["cumulative_views"]),
+                dash["currency"],
+                int(k["total_views_in_range"]),
+                int(k["views_gained"]),
+                round(float(k["payout_owed"]), 2),
+            ]
+            for pt in dash["daily_series"]
+        ]
+        payload = ExportPayload(headers=headers, rows=rows, sheet_title="Dashboard")
+
+    elif req.scope == "trash":
+        trash_items = await list_trash_reels(runtime=runtime)
+        headers = ["Shortcode", "URL", "Campaign", "Clipper", "Owner", "Current Views", "Snapshots", "Deleted At"]
+        rows = [
+            [
+                t["shortcode"],
+                t["url"],
+                t["campaign_name"],
+                t["clipper_name"],
+                t["owner_username"] or "",
+                int(t["current_views"]),
+                int(t["snapshot_count"]),
+                format_iso_in_tz(t["deleted_at"], tz_name),
+            ]
+            for t in trash_items
+        ]
+        payload = ExportPayload(headers=headers, rows=rows, sheet_title="Trash")
+
+    elif req.scope == "audit":
+        from cliptrack.models import CampaignSettingsHistory
+
+        with runtime.db.session() as sess:
+            hist_rows = list(
+                sess.scalars(
+                    select(CampaignSettingsHistory).order_by(CampaignSettingsHistory.changed_at.desc()).limit(500)
+                ).all()
+            )
+        headers = ["Campaign ID", "Changed At", "Old Values", "New Values"]
+        rows = [
+            [
+                h.campaign_id,
+                format_iso_in_tz(h.changed_at, tz_name),
+                h.old_values_json,
+                h.new_values_json,
+            ]
+            for h in hist_rows
+        ]
+        payload = ExportPayload(headers=headers, rows=rows, sheet_title="Audit Log")
+    else:
+        raise HTTPException(status_code=400, detail=f"Unsupported export scope: {req.scope}")
+
+    suggested = build_suggested_export_name(req.scope, range_label, fmt)
+    dest = Path(req.dest_path) if req.dest_path else None
+    try:
+        raw_bytes, row_count = await _asyncio.to_thread(generate_and_write_export, payload, fmt, dest)
+    except OSError as exc:
+        raise HTTPException(status_code=409, detail=f"Could not write export file: {exc}") from exc
+
+    if dest is not None:
+        return {"ok": True, "path": str(dest), "filename": dest.name, "rows": row_count, "bytes": len(raw_bytes)}
+
+    media_type = (
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        if fmt == "xlsx"
+        else "text/csv; charset=utf-8"
+    )
+    return Response(
+        content=raw_bytes,
+        media_type=media_type,
+        headers={
+            "Content-Disposition": f'attachment; filename="{suggested}"',
+            "X-Export-Rows": str(row_count),
+        },
+    )

@@ -100,18 +100,6 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return (await resp.json()) as T;
 }
 
-export async function downloadTextAsCsv(filename: string, csvContent: string): Promise<void> {
-  const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
-}
-
 export const desktopBridge = {
   minimize: async (): Promise<void> => {
     await window.pywebview?.api?.minimize_window();
@@ -127,6 +115,29 @@ export const desktopBridge = {
   },
   openFileDialog: async (fileTypes?: string[]): Promise<string | null> => {
     return (await window.pywebview?.api?.open_file_dialog(fileTypes)) ?? null;
+  },
+  openExternal: async (url: string): Promise<void> => {
+    const handled = await window.pywebview?.api?.open_external?.(url);
+    if (!handled) {
+      window.open(url, "_blank", "noopener,noreferrer");
+    }
+  },
+  readClipboard: async (): Promise<string> => {
+    try {
+      if (navigator.clipboard?.readText) {
+        const txt = await navigator.clipboard.readText();
+        if (txt) return txt;
+      }
+    } catch {
+      // fallback to native bridge
+    }
+    return (await window.pywebview?.api?.read_clipboard?.()) ?? "";
+  },
+  openFile: async (path: string): Promise<void> => {
+    await window.pywebview?.api?.open_file?.(path);
+  },
+  showInFolder: async (path: string): Promise<void> => {
+    await window.pywebview?.api?.show_in_folder?.(path);
   },
 };
 
@@ -479,4 +490,27 @@ export const api = {
       `/api/backups/restore${buildQuery({ source_path: sourcePath })}`,
       { method: "POST" }
     ),
+
+  exportToFile: (payload: Record<string, unknown> & { dest_path: string }) =>
+    request<{ ok: boolean; path: string; filename: string; rows: number; bytes: number }>(
+      "/api/export",
+      { method: "POST", body: JSON.stringify(payload) }
+    ),
+
+  exportDirect: async (payload: Record<string, unknown>): Promise<{ rows: number }> => {
+    const cfg = await resolveLaunchConfig();
+    const resp = await fetch(`${cfg.apiBase}/api/export`, {
+      method: "POST",
+      headers: {
+        "X-ClipTrack-Token": cfg.token,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(payload),
+    });
+    if (!resp.ok) {
+      throw new Error(`Export failed (HTTP ${resp.status})`);
+    }
+    const rowsHdr = resp.headers.get("X-Export-Rows");
+    return { rows: rowsHdr ? Number(rowsHdr) : 0 };
+  },
 };

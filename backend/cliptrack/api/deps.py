@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import secrets
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Any
 
 from fastapi import Header, HTTPException, Request, status
 
@@ -24,6 +25,8 @@ class AppRuntime:
     providers: ProviderManager
     scheduler: TrackingScheduler
     base_url: str = ""
+    cache_version: int = 0
+    response_cache: dict[tuple[Any, ...], Any] = field(default_factory=dict)
 
 
 def get_runtime(request: Request) -> AppRuntime:

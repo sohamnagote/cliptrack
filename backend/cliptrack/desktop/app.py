@@ -7,12 +7,17 @@ import contextlib
 import ctypes
 import ctypes.wintypes
 import html
+import json
 import logging
+import os
 import socket
+import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 from typing import TYPE_CHECKING
+from urllib.parse import urlparse
 
 import webview
 
@@ -29,10 +34,10 @@ logger = logging.getLogger(__name__)
 _LOADING_HTML = """<!doctype html>
 <html>
 <head><meta charset="utf-8"><title>ClipTrack</title></head>
-<body style="margin:0;height:100vh;background:#070B14;color:#e2e8f0;font-family:Segoe UI,system-ui,sans-serif;display:flex;align-items:center;justify-content:center;overflow:hidden;">
+<body style="margin:0;height:100vh;background:#07080B;color:#F2F4F7;font-family:Inter,Segoe UI,system-ui,sans-serif;display:flex;align-items:center;justify-content:center;overflow:hidden;">
   <div style="text-align:center;">
-    <div style="width:42px;height:42px;margin:0 auto 14px;border-radius:14px;background:rgba(34,211,238,0.16);border:1px solid rgba(34,211,238,0.45);display:flex;align-items:center;justify-content:center;">
-      <div style="width:14px;height:14px;background:#22d3ee;border-radius:3px;transform:rotate(45deg);"></div>
+    <div style="width:42px;height:42px;margin:0 auto 14px;border-radius:14px;background:rgba(20,184,166,0.16);border:1px solid rgba(20,184,166,0.45);display:flex;align-items:center;justify-content:center;">
+      <div style="width:14px;height:14px;background:#14b8a6;border-radius:3px;transform:rotate(45deg);"></div>
     </div>
     <div style="font-size:15px;font-weight:600;letter-spacing:-0.01em;">ClipTrack</div>
     <div style="font-size:12px;color:#94a3b8;margin-top:4px;">Starting local engine...</div>
@@ -88,8 +93,64 @@ def _build_error_html(detail: str, log_path: str) -> str:
 </html>"""
 
 
-def _apply_win32_window_styling(window: webview.Window) -> None:
-    """Apply dark immersive titlebar and rounded DWM corners on Windows 10/11."""
+def _clamp_window_geometry(
+    x: int | None,
+    y: int | None,
+    w: int,
+    h: int,
+) -> tuple[int | None, int | None, int, int]:
+    """Clamp window size >= 900x600 and ensure saved coordinates lie inside virtual screen."""
+    w = max(900, int(w))
+    h = max(600, int(h))
+    if sys.platform != "win32" or x is None or y is None:
+        return None, None, w, h
+    try:
+        user32 = ctypes.windll.user32
+        vx = int(user32.GetSystemMetrics(76))  # SM_XVIRTUALSCREEN
+        vy = int(user32.GetSystemMetrics(77))  # SM_YVIRTUALSCREEN
+        vw = max(900, int(user32.GetSystemMetrics(78)))  # SM_CXVIRTUALSCREEN
+        vh = max(600, int(user32.GetSystemMetrics(79)))  # SM_CYVIRTUALSCREEN
+        w = min(w, vw)
+        h = min(h, vh)
+        clamped_x = max(vx, min(int(x), vx + vw - 200))
+        clamped_y = max(vy, min(int(y), vy + vh - 120))
+        return clamped_x, clamped_y, w, h
+    except Exception:
+        return None, None, w, h
+
+
+def _load_window_state(data_dir: Path) -> dict[str, int | bool | None]:
+    default_w, default_h = _get_work_area_size()
+    state_file = data_dir / "window_state.json"
+    if not state_file.is_file():
+        return {"x": None, "y": None, "width": max(900, default_w), "height": max(600, default_h), "maximized": False}
+    try:
+        raw = json.loads(state_file.read_text(encoding="utf-8"))
+        x, y, w, h = _clamp_window_geometry(
+            raw.get("x"),
+            raw.get("y"),
+            int(raw.get("width") or default_w),
+            int(raw.get("height") or default_h),
+        )
+        return {"x": x, "y": y, "width": w, "height": h, "maximized": bool(raw.get("maximized", False))}
+    except Exception:
+        return {"x": None, "y": None, "width": max(900, default_w), "height": max(600, default_h), "maximized": False}
+
+
+def _save_window_state(data_dir: Path, window: webview.Window, maximized: bool) -> None:
+    try:
+        w = max(900, int(window.width))
+        h = max(600, int(window.height))
+        x = int(window.x)
+        y = int(window.y)
+        payload = {"x": x, "y": y, "width": w, "height": h, "maximized": bool(maximized)}
+        (data_dir / "window_state.json").write_text(json.dumps(payload), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def _apply_win32_window_styling(window: webview.Window, *, dark: bool = True) -> None:
+    """Apply dark or light immersive titlebar and rounded DWM corners on Windows 10/11."""
     if sys.platform != "win32":
         return
     try:
@@ -104,12 +165,12 @@ def _apply_win32_window_styling(window: webview.Window) -> None:
             return
 
         # Dark titlebar (Win11 / Win10 20H1+: 20, older Win10: 19)
-        dark_mode = ctypes.c_int(1)
+        dark_mode = ctypes.c_int(1 if dark else 0)
         dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(dark_mode), ctypes.sizeof(dark_mode))
         dwmapi.DwmSetWindowAttribute(hwnd, 19, ctypes.byref(dark_mode), ctypes.sizeof(dark_mode))
 
-        # Subtle dark caption color (#070B14 -> BGR 0x00140B07) on Win11
-        caption_color = ctypes.c_int(0x00140B07)
+        # Subtle caption color (#07080B -> BGR 0x000B0807 in dark; #F8FAFC -> 0x00FCFAF8 in light)
+        caption_color = ctypes.c_int(0x000B0807 if dark else 0x00FCFAF8)
         dwmapi.DwmSetWindowAttribute(hwnd, 35, ctypes.byref(caption_color), ctypes.sizeof(caption_color))
 
         corner_pref = ctypes.c_int(2)
@@ -195,6 +256,55 @@ class WindowBridge:
             return res
         return None
 
+    def set_titlebar_theme(self, theme: str) -> None:
+        if self._window is not None:
+            _apply_win32_window_styling(self._window, dark=(theme != "light"))
+
+    def open_external(self, url: str) -> bool:
+        """Open only verified instagram.com URLs in the default system browser."""
+        parsed = urlparse(url.strip())
+        host = (parsed.hostname or "").lower()
+        if parsed.scheme not in ("https", "http") or not (
+            host == "instagram.com" or host.endswith(".instagram.com")
+        ):
+            return False
+        import webbrowser
+
+        return bool(webbrowser.open(url))
+
+    def read_clipboard(self) -> str:
+        """Fallback clipboard text reader for WebView2 environments."""
+        if sys.platform == "win32":
+            try:
+                out = subprocess.check_output(
+                    ["powershell.exe", "-NoProfile", "-Command", "Get-Clipboard -Raw"],
+                    text=True,
+                    timeout=3,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+                return out.rstrip("\r\n")
+            except Exception:
+                return ""
+        return ""
+
+    def open_file(self, path_str: str) -> bool:
+        p = Path(path_str)
+        if not p.exists():
+            return False
+        if sys.platform == "win32":
+            os.startfile(str(p))
+            return True
+        return False
+
+    def show_in_folder(self, path_str: str) -> bool:
+        p = Path(path_str)
+        if not p.exists():
+            return False
+        if sys.platform == "win32":
+            subprocess.Popen(["explorer.exe", f"/select,{p}"])
+            return True
+        return False
+
 
 def launch_desktop() -> int:
     """Start ClipTrack standalone desktop window immediately, booting FastAPI in background."""
@@ -217,7 +327,11 @@ def launch_desktop() -> int:
 
     bridge = WindowBridge(config, api_base)
     start_url = config.vite_dev_url if config.dev_mode else f"{api_base}/"
-    win_w, win_h = _get_work_area_size()
+    saved_state = _load_window_state(config.data_dir)
+    win_w = int(saved_state["width"] or 1280)
+    win_h = int(saved_state["height"] or 820)
+    win_x = saved_state["x"] if isinstance(saved_state["x"], int) else None
+    win_y = saved_state["y"] if isinstance(saved_state["y"], int) else None
 
     window = webview.create_window(
         title="ClipTrack",
@@ -225,13 +339,18 @@ def launch_desktop() -> int:
         js_api=bridge,
         width=win_w,
         height=win_h,
-        min_size=(520, 500),
+        x=win_x,
+        y=win_y,
+        min_size=(900, 600),
         frameless=False,
         easy_drag=False,
         resizable=True,
-        background_color="#070B14",
+        background_color="#07080B",
     )
+    assert window is not None
     bridge.attach(window)
+    if saved_state.get("maximized"):
+        bridge._is_maximized = True
 
     exiting = threading.Event()
     runtime_holder: dict[str, AppRuntime] = {}
@@ -249,12 +368,15 @@ def launch_desktop() -> int:
             logger.debug("Focus window error: %s", exc)
 
     def _on_closing() -> bool:
+        _save_window_state(config.data_dir, window, bridge._is_maximized)
         if exiting.is_set():
             return True
         window.hide()
         return False
 
     window.events.closing += _on_closing
+    window.events.resized += lambda _w, _h: _save_window_state(config.data_dir, window, bridge._is_maximized)
+    window.events.moved += lambda _x, _y: _save_window_state(config.data_dir, window, bridge._is_maximized)
     window.events.loaded += lambda: _apply_win32_window_styling(window)
 
     def _boot_backend(win: webview.Window) -> None:
@@ -338,7 +460,7 @@ def launch_desktop() -> int:
         if rt and rt.scheduler.scheduler.running:
             asyncio.run_coroutine_threadsafe(
                 rt.scheduler.run_due_refresh(reason="tray_refresh", force_all=True),
-                rt.scheduler.scheduler._eventloop,  # type: ignore[attr-defined]
+                rt.scheduler.scheduler._eventloop,
             )
 
     def _toggle_pause() -> bool:
@@ -354,9 +476,19 @@ def launch_desktop() -> int:
         return new_state
 
     def _quit_app() -> None:
+        _save_window_state(config.data_dir, window, bridge._is_maximized)
         exiting.set()
         with contextlib.suppress(Exception):
             window.destroy()
+        tray_obj = tray_holder.get("tray")
+        if tray_obj is not None:
+            with contextlib.suppress(Exception):
+                tray_obj.stop()  # type: ignore[attr-defined]
+        srv = server_holder.get("server")
+        if srv is not None:
+            srv.should_exit = True  # type: ignore[attr-defined]
+        guard.release()
+        os._exit(0)
 
     guard.start_focus_listener(_focus_window)
 
@@ -372,6 +504,6 @@ def launch_desktop() -> int:
         guard.release()
         srv = server_holder.get("server")
         if srv is not None:
-            srv.should_exit = True
+            srv.should_exit = True  # type: ignore[attr-defined]
 
     return 0

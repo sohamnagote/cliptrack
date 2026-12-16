@@ -62,10 +62,10 @@ export function TimeRangeBar({ value, onChange, campaignId }: TimeRangeBarProps)
                 setCustomOpen(false);
                 onChange(preset);
               }}
-              className={`px-2.5 py-1 rounded-xl text-xs font-medium transition-all duration-150 ${
+              className={`px-3 py-1 rounded-full text-xs font-medium transition-all duration-150 ${
                 active
-                  ? "bg-cyan-400/20 text-cyan-200 border border-cyan-400/40"
-                  : "text-slate-400 hover:text-white hover:bg-white/10 border border-transparent"
+                  ? "bg-[#0066cc] text-white"
+                  : "text-[#6E6E73] dark:text-slate-400 hover:text-[#1D1D1F] dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/10"
               }`}
             >
               {preset}
@@ -75,10 +75,10 @@ export function TimeRangeBar({ value, onChange, campaignId }: TimeRangeBarProps)
         <button
           type="button"
           onClick={() => setCustomOpen((o) => !o)}
-          className={`flex items-center gap-1 px-2.5 py-1 rounded-xl text-xs font-medium transition-all duration-150 ${
+          className={`flex items-center gap-1 px-3 py-1 rounded-full text-xs font-medium transition-all duration-150 ${
             customOpen || !PRESETS.some((p) => p.toLowerCase() === value.toLowerCase())
-              ? "bg-cyan-400/20 text-cyan-200 border border-cyan-400/40"
-              : "text-slate-400 hover:text-white hover:bg-white/10 border border-transparent"
+              ? "bg-[#0066cc] text-white"
+              : "text-[#6E6E73] dark:text-slate-400 hover:text-[#1D1D1F] dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/10"
           }`}
         >
           <Calendar className="w-3 h-3" />
