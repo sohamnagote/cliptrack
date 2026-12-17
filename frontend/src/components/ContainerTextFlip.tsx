@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { AnimatePresence, m } from "framer-motion";
 import { formatInrAmount, useUsdToInrRate } from "../utils/fxRate";
 
@@ -20,19 +20,10 @@ export function ContainerTextFlip({
   interval = 3000,
   className = "",
   textClassName = "",
-  animationDuration = 420,
+  animationDuration = 280,
 }: ContainerTextFlipProps) {
-  const id = useId();
   const [internalIndex, setInternalIndex] = useState(0);
   const currentIndex = activeIndex !== undefined ? activeIndex % words.length : internalIndex;
-  const [width, setWidth] = useState<number | "auto">("auto");
-  const textRef = useRef<HTMLSpanElement | null>(null);
-
-  useLayoutEffect(() => {
-    if (textRef.current) {
-      setWidth(textRef.current.scrollWidth + 2);
-    }
-  }, [currentIndex, words]);
 
   // Only auto-advance when uncontrolled
   useLayoutEffect(() => {
@@ -46,26 +37,20 @@ export function ContainerTextFlip({
   const currentWord = words[currentIndex] ?? "";
 
   return (
-    <m.span
-      layoutId={`container-flip-${id}`}
-      animate={{ width }}
-      transition={{ duration: animationDuration / 1000, ease: [0.22, 1, 0.36, 1] }}
-      className={`relative inline-flex items-center overflow-hidden align-baseline whitespace-nowrap ${className}`}
-    >
-      <AnimatePresence mode="popLayout" initial={false}>
+    <span className={`relative inline-flex items-center align-baseline whitespace-nowrap ${className}`}>
+      <AnimatePresence mode="wait" initial={false}>
         <m.span
           key={`${currentWord}-${currentIndex}`}
-          ref={textRef}
-          initial={{ opacity: 0, y: 10, filter: "blur(6px)" }}
+          initial={{ opacity: 0, y: 6, filter: "blur(4px)" }}
           animate={{ opacity: 1, y: 0, filter: "blur(0px)" }}
-          exit={{ opacity: 0, y: -10, filter: "blur(6px)" }}
+          exit={{ opacity: 0, y: -6, filter: "blur(4px)" }}
           transition={{ duration: animationDuration / 1000, ease: [0.22, 1, 0.36, 1] }}
           className={`inline-block whitespace-nowrap tabular-nums ${textClassName}`}
         >
           {currentWord}
         </m.span>
       </AnimatePresence>
-    </m.span>
+    </span>
   );
 }
 

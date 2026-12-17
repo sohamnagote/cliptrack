@@ -1060,7 +1060,7 @@ export function CampaignsScreen({ rangeExpr, onChangeRange }: CampaignsScreenPro
                 {summary.uses_custom_rates ? " · Custom clipper rates active (campaign total = sum of clipper shares)" : ""}
               </p>
             </div>
-            <div className="text-right tabular-nums">
+            <div className="text-right tabular-nums shrink-0">
               <div className="text-xs text-slate-400">Campaign Payout Owed</div>
               <div className="text-2xl font-semibold text-emerald-300">
                 <UsdMoney
@@ -1070,51 +1070,68 @@ export function CampaignsScreen({ rangeExpr, onChangeRange }: CampaignsScreenPro
                 />
               </div>
               <div className="text-[11px] text-slate-400">
-                Raw {summary.total_raw_views.toLocaleString()} · Counted {summary.total_counted_views.toLocaleString()}
+                Clips {payoutRows.reduce((s, r) => s + r.reel_count, 0).toLocaleString()} · Raw {summary.total_raw_views.toLocaleString()} · Counted {summary.total_counted_views.toLocaleString()}
               </div>
             </div>
           </div>
 
-          {/* Progress bars for min_total_views and budget_cap in CAMPAIGN_TOTAL mode */}
-          {camp.payout_mode === "CAMPAIGN_TOTAL" && (minTot !== null || budgetCapVal !== null) && (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-3 border-t border-white/10">
-              {minTot !== null && (
-                <div className="space-y-1.5 text-xs tabular-nums">
-                  <div className="flex justify-between">
-                    <span className="text-slate-400">Minimum total views unlock</span>
-                    <span className={summary.min_total_reached ? "text-emerald-300 font-medium" : "text-amber-300 font-medium"}>
-                      {summary.min_total_reached
-                        ? `${summary.total_counted_views.toLocaleString()} / ${minTot.toLocaleString()} unlocked`
-                        : `${summary.views_left_to_unlock.toLocaleString()} views left to unlock`}
-                    </span>
-                  </div>
-                  <div className="h-2 rounded-full bg-white/10 overflow-hidden">
-                    <div
-                      className={`h-full rounded-full ${summary.min_total_reached ? "bg-emerald-400" : "bg-amber-400"}`}
-                      style={{ width: `${minProgressPct}%` }}
-                    />
-                  </div>
-                </div>
-              )}
-
-              {budgetCapVal !== null && (
-                <div className="space-y-1.5 text-xs tabular-nums">
-                  <div className="flex justify-between">
-                    <span className="text-slate-400">Budget used vs cap</span>
-                    <span className={summary.budget_cap_reached ? "text-amber-300 font-medium" : "text-cyan-300 font-medium"}>
-                      {formatMoney2(summary.total_owed, camp.currency)} / {formatMoney2(budgetCapVal, camp.currency)}
-                    </span>
-                  </div>
-                  <div className="h-2 rounded-full bg-white/10 overflow-hidden">
-                    <div
-                      className={`h-full rounded-full ${summary.budget_cap_reached ? "bg-amber-400" : "bg-cyan-400"}`}
-                      style={{ width: `${budgetUsedPct}%` }}
-                    />
-                  </div>
-                </div>
-              )}
+          {/* Campaign Stats + Budget Remaining + Min Total Views */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-3 border-t border-white/10">
+            <div className="space-y-1 text-xs tabular-nums">
+              <div className="text-slate-400">Clips Submitted & Top Clipper</div>
+              <div className="flex items-center justify-between">
+                <span className="text-white font-semibold">
+                  {payoutRows.reduce((s, r) => s + r.reel_count, 0).toLocaleString()} clips
+                </span>
+                <span className="text-[#0066cc] dark:text-[#2997ff] font-medium truncate max-w-[160px]">
+                  {payoutRows[0] ? `Top: ${payoutRows[0].clipper_name}` : "No clippers yet"}
+                </span>
+              </div>
             </div>
-          )}
+
+            {camp.payout_mode === "CAMPAIGN_TOTAL" && minTot !== null && (
+              <div className="space-y-1.5 text-xs tabular-nums">
+                <div className="flex justify-between">
+                  <span className="text-slate-400">Minimum total views unlock</span>
+                  <span className={summary.min_total_reached ? "text-emerald-300 font-medium" : "text-amber-300 font-medium"}>
+                    {summary.min_total_reached
+                      ? `${summary.total_counted_views.toLocaleString()} / ${minTot.toLocaleString()} unlocked`
+                      : `${summary.views_left_to_unlock.toLocaleString()} views left to unlock`}
+                  </span>
+                </div>
+                <div className="h-2 rounded-full bg-white/10 overflow-hidden">
+                  <div
+                    className={`h-full rounded-full ${summary.min_total_reached ? "bg-emerald-400" : "bg-amber-400"}`}
+                    style={{ width: `${minProgressPct}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
+            {budgetCapVal !== null && (
+              <div className="space-y-1.5 text-xs tabular-nums">
+                <div className="flex justify-between gap-2">
+                  <span className="text-slate-400">Remaining budget</span>
+                  <span className={summary.budget_cap_reached ? "text-amber-300 font-medium" : "text-emerald-300 font-medium"}>
+                    <UsdMoney
+                      amount={Math.max(0, budgetCapVal - summary.total_owed)}
+                      currency={camp.currency}
+                      usdText={`${formatMoney2(Math.max(0, budgetCapVal - summary.total_owed), camp.currency)} left`}
+                    />{" "}
+                    <span className="text-slate-400 font-normal">
+                      / {formatMoney2(budgetCapVal, camp.currency)}
+                    </span>
+                  </span>
+                </div>
+                <div className="h-2 rounded-full bg-white/10 overflow-hidden">
+                  <div
+                    className={`h-full rounded-full ${summary.budget_cap_reached ? "bg-amber-400" : "bg-[#0066cc] dark:bg-[#0071e3]"}`}
+                    style={{ width: `${budgetUsedPct}%` }}
+                  />
+                </div>
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Scoped Chart */}
