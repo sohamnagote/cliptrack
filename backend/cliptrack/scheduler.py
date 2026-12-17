@@ -14,12 +14,13 @@ from sqlalchemy.orm import joinedload
 
 from cliptrack.config import AppConfig
 from cliptrack.db import Database
-from cliptrack.models import Clipper, FetchState, Reel, ReelStatus
+from cliptrack.models import Clipper, ClipperAccount, FetchState, Reel, ReelStatus
 from cliptrack.providers.base import ProviderError
 from cliptrack.providers.manager import ProviderManager
 from cliptrack.services.backup import create_sqlite_backup
 from cliptrack.services.migration_cleanup import run_cleanup_migration
 from cliptrack.services.tracking import (
+    apply_profile_to_account,
     compute_due_reels,
     ingest_fetch_result,
     load_settings,
@@ -382,7 +383,47 @@ class TrackingScheduler:
 
                 if pending or self._priority_queue:
                     await _due_worker()
+                await self.refresh_due_profiles(force_all=force_all)
                 self.last_run_at = datetime.now(UTC)
                 return {"refreshed": refreshed, "failed": failed, "skipped": 0}
             finally:
                 self.is_running_sync = False
+
+    async def refresh_due_profiles(self, *, force_all: bool = False) -> int:
+        """Automatically refresh Instagram followers/posts for clipper accounts that are due."""
+        cutoff = datetime.now(UTC) - timedelta(hours=1)
+        with self.db.session() as sess:
+            accs = sess.scalars(
+                select(ClipperAccount).where(ClipperAccount.instagram_username != "")
+            ).all()
+            targets: list[tuple[int, int, str, bool]] = []
+            for acc in accs:
+                fetched_at = acc.profile_fetched_at
+                if fetched_at is not None and fetched_at.tzinfo is None:
+                    fetched_at = fetched_at.replace(tzinfo=UTC)
+                if force_all or fetched_at is None or fetched_at <= cutoff:
+                    targets.append((acc.id, acc.clipper_id, acc.instagram_username, bool(acc.graph_connected)))
+
+        updated = 0
+        for acc_id, clipper_id, uname, is_graph in targets:
+            if self.paused and not force_all:
+                break
+            try:
+                prof = await asyncio.wait_for(
+                    self.providers.fetch_profile(
+                        uname,
+                        graph_clipper_id=clipper_id,
+                        owner_is_graph_connected=is_graph,
+                    ),
+                    timeout=45.0,
+                )
+                with self.db.session() as sess:
+                    acc_obj = sess.get(ClipperAccount, acc_id)
+                    if acc_obj is not None:
+                        apply_profile_to_account(acc_obj, prof)
+                        updated += 1
+                if self.on_event is not None:
+                    self.on_event("profile_updated", {"clipper_id": clipper_id, "username": uname})
+            except Exception as exc:
+                logger.debug("Background profile refresh skipped for @%s: %s", uname, exc)
+        return updated
