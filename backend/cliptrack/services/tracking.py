@@ -22,9 +22,11 @@ from cliptrack.core.analytics import (
 from cliptrack.core.queue import QueuedReelCandidate, RateLimitConfig, sort_priority_candidates
 from cliptrack.core.urls import normalize_instagram_url
 from cliptrack.models import (
+    AccountStat,
     Campaign,
     Clipper,
     ClipperAccount,
+    ConfidenceLevel,
     FetchState,
     Flag,
     FlagType,
@@ -46,6 +48,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "refresh_young_hours": 3.0,
     "refresh_mid_hours": 12.0,
     "refresh_old_hours": 24.0,
+    "refresh_followers_hours": 24.0,
     "unavailable_days": 3,
     "min_delay_sec": 0.8,
     "max_delay_sec": 2.0,
@@ -608,22 +611,94 @@ def compute_due_reels(session: Session, settings: dict[str, Any], *, now: dateti
     return sort_priority_candidates(candidates, now=ref)
 
 
-def apply_profile_to_account(account: ClipperAccount, profile: ProfileFetchResult) -> None:
-    """Persist fetched Instagram profile metadata (followers, posts, bio, avatar) onto ClipperAccount."""
+def apply_profile_to_account(
+    account: ClipperAccount,
+    profile: ProfileFetchResult,
+    session: Session | None = None,
+) -> None:
+    """Persist fetched Instagram profile metadata and append an account_stats row when followers is a real integer."""
     if profile.full_name is not None:
         account.full_name = profile.full_name
     if profile.biography is not None:
         account.biography = profile.biography
     if profile.profile_pic_url is not None:
         account.profile_pic_url = profile.profile_pic_url
-    if profile.followers_count is not None:
-        account.followers_count = profile.followers_count
     if profile.following_count is not None:
         account.following_count = profile.following_count
     if profile.posts_count is not None:
         account.posts_count = profile.posts_count
     account.is_verified = bool(profile.is_verified)
     account.is_private = bool(profile.is_private)
-    account.profile_fetched_at = profile.fetched_at
+
     if profile.owner_id and not account.owner_id:
         account.owner_id = profile.owner_id
+
+    # Update handle if the account was renamed on Instagram (deduped by owner_id)
+    new_handle = profile.username.strip().lstrip("@").lower()
+    if new_handle and new_handle != account.instagram_username:
+        conflict = (
+            session.scalar(
+                select(ClipperAccount).where(
+                    ClipperAccount.instagram_username == new_handle,
+                    ClipperAccount.id != account.id,
+                )
+            )
+            if session is not None
+            else None
+        )
+        if conflict is None:
+            account.instagram_username = new_handle
+
+    if profile.followers_count is not None:
+        account.followers_count = profile.followers_count
+        account.profile_fetched_at = profile.fetched_at
+        account.last_profile_error_code = None
+        account.last_profile_error = None
+        if session is not None:
+            conf = (
+                ConfidenceLevel.VERIFIED.value
+                if profile.source_provider == "graph"
+                else (
+                    ConfidenceLevel.MANUAL.value
+                    if profile.source_provider == "manual"
+                    else ConfidenceLevel.SCRAPED.value
+                )
+            )
+            session.add(
+                AccountStat(
+                    account_id=account.id,
+                    captured_at=profile.fetched_at,
+                    followers=int(profile.followers_count),
+                    following=profile.following_count,
+                    posts_count=profile.posts_count,
+                    source_provider=profile.source_provider,
+                    confidence=conf,
+                )
+            )
+            session.flush()
+
+
+def record_profile_failure(
+    session: Session,
+    account: ClipperAccount,
+    *,
+    error_code: str,
+    error_message: str,
+) -> None:
+    """Keep last known follower count, mark account stale with error reason, and append null-follower stat."""
+    account.last_profile_error_code = error_code
+    account.last_profile_error = error_message[:500]
+    session.add(
+        AccountStat(
+            account_id=account.id,
+            captured_at=datetime.now(UTC),
+            followers=None,
+            following=None,
+            posts_count=None,
+            source_provider="session",
+            confidence=ConfidenceLevel.SCRAPED.value,
+            error_code=error_code,
+            error_message=error_message[:500],
+        )
+    )
+    session.flush()

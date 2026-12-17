@@ -293,6 +293,11 @@ export interface ClipperAccount {
   is_verified?: boolean;
   is_private?: boolean;
   profile_fetched_at?: string | null;
+  source_provider?: string;
+  confidence?: "verified" | "scraped" | "manual" | string;
+  stale?: boolean;
+  last_profile_error_code?: string | null;
+  last_profile_error?: string | null;
 }
 
 export interface ClipperProfileSummary {
@@ -305,6 +310,7 @@ export interface ClipperProfileSummary {
   posts_count: number | null;
   is_verified: boolean;
   is_private: boolean;
+  view_to_follower_ratio?: number | null;
   profile_fetched_at: string | null;
 }
 
@@ -383,6 +389,10 @@ export interface ClipperDetailResponse {
   accounts: ClipperAccount[];
   profile: ClipperProfileSummary;
   trust: ClipperTrustReport;
+  follower_growth?: {
+    delta: number | null;
+    series: Array<{ date: string; label: string; followers: number }>;
+  };
   reels: ClipperReelRow[];
   profile_refresh_warnings?: string[];
   graph_status: GraphTokenStatus;

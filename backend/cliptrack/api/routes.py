@@ -45,6 +45,7 @@ from cliptrack.core.queue import estimate_full_cycle_minutes
 from cliptrack.core.time_parser import TimeWindow, parse_time_range
 from cliptrack.core.urls import normalize_instagram_url
 from cliptrack.models import (
+    AccountStat,
     Campaign,
     CampaignSettingsHistory,
     CampaignViewTier,
@@ -89,6 +90,7 @@ from cliptrack.services.tracking import (
     ingest_fetch_result,
     load_settings,
     rate_config_from_settings,
+    record_profile_failure,
     save_settings,
     submit_reels_batch,
 )
@@ -1169,7 +1171,35 @@ async def delete_reel(reel_id: int, runtime: AppRuntime = Depends(get_runtime)) 
     return {"ok": True}
 
 
+def _account_latest_stat(acc: ClipperAccount) -> AccountStat | None:
+    valid = [s for s in acc.stats if s.followers is not None]
+    if valid:
+        return max(valid, key=lambda s: s.captured_at)
+    return None
+
+
+def _distinct_accounts(accounts: list[ClipperAccount]) -> list[ClipperAccount]:
+    seen: set[str] = set()
+    out: list[ClipperAccount] = []
+    for acc in accounts:
+        key = f"id:{acc.owner_id}" if acc.owner_id else f"h:{acc.instagram_username.lower()}"
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(acc)
+    return out
+
+
 def _serialize_clipper_account(acc: ClipperAccount) -> dict[str, Any]:
+    latest = _account_latest_stat(acc)
+    fol = latest.followers if latest is not None else acc.followers_count
+    as_of_dt = latest.captured_at if latest is not None else acc.profile_fetched_at
+    source_prov = latest.source_provider if latest is not None else ("graph" if acc.graph_connected else "session")
+    conf = (
+        latest.confidence
+        if latest is not None
+        else ("verified" if acc.graph_connected else "scraped")
+    )
     return {
         "id": acc.id,
         "instagram_username": acc.instagram_username,
@@ -1178,12 +1208,17 @@ def _serialize_clipper_account(acc: ClipperAccount) -> dict[str, Any]:
         "full_name": acc.full_name,
         "biography": acc.biography,
         "profile_pic_url": acc.profile_pic_url,
-        "followers_count": acc.followers_count,
-        "following_count": acc.following_count,
-        "posts_count": acc.posts_count,
+        "followers_count": fol,
+        "following_count": latest.following if latest is not None else acc.following_count,
+        "posts_count": latest.posts_count if latest is not None else acc.posts_count,
         "is_verified": acc.is_verified,
         "is_private": acc.is_private,
-        "profile_fetched_at": _ensure_utc(acc.profile_fetched_at).isoformat() if acc.profile_fetched_at else None,
+        "profile_fetched_at": _ensure_utc(as_of_dt).isoformat() if as_of_dt else None,
+        "source_provider": source_prov,
+        "confidence": conf,
+        "stale": bool(acc.last_profile_error_code),
+        "last_profile_error_code": acc.last_profile_error_code,
+        "last_profile_error": acc.last_profile_error,
     }
 
 
@@ -1195,20 +1230,22 @@ def _build_clipper_profile_and_trust(
     unresolved_flags = [
         f.type for r in active_reels for f in r.flags if not f.resolved
     ]
-    fetched_accounts = [a for a in cl.accounts if a.profile_fetched_at is not None]
-    primary = fetched_accounts[0] if fetched_accounts else (cl.accounts[0] if cl.accounts else None)
+    distinct_accs = _distinct_accounts(list(cl.accounts))
+    fetched_accounts = [a for a in distinct_accs if a.profile_fetched_at is not None]
+    primary = fetched_accounts[0] if fetched_accounts else (distinct_accs[0] if distinct_accs else None)
 
-    follower_vals = [a.followers_count for a in cl.accounts if a.followers_count is not None]
-    following_vals = [a.following_count for a in cl.accounts if a.following_count is not None]
-    post_vals = [a.posts_count for a in cl.accounts if a.posts_count is not None]
+    ser_accs = [_serialize_clipper_account(a) for a in distinct_accs]
+    follower_vals = [int(a["followers_count"]) for a in ser_accs if a["followers_count"] is not None]
+    following_vals = [int(a["following_count"]) for a in ser_accs if a["following_count"] is not None]
+    post_vals = [int(a["posts_count"]) for a in ser_accs if a["posts_count"] is not None]
 
     followers_count = sum(follower_vals) if follower_vals else None
     following_count = sum(following_vals) if following_vals else None
     posts_count = sum(post_vals) if post_vals else None
-    is_verified = any(a.is_verified for a in cl.accounts)
+    is_verified = any(a.is_verified for a in distinct_accs)
     is_private = bool(primary.is_private) if primary else False
-    graph_connected = any(a.graph_connected for a in cl.accounts)
-    has_owner_id = any(bool(a.owner_id) for a in cl.accounts)
+    graph_connected = any(a.graph_connected for a in distinct_accs)
+    has_owner_id = any(bool(a.owner_id) for a in distinct_accs)
 
     trust = compute_clipper_trust_score(
         reel_inputs=rc_list,
@@ -1219,7 +1256,13 @@ def _build_clipper_profile_and_trust(
         is_verified=is_verified,
         graph_connected=graph_connected,
         has_owner_id=has_owner_id,
-        handles=[a.instagram_username for a in cl.accounts],
+        handles=[a.instagram_username for a in distinct_accs],
+    )
+
+    view_to_follower_ratio = (
+        round(trust.avg_views_per_reel / followers_count, 3)
+        if followers_count is not None and followers_count > 0 and trust.avg_views_per_reel > 0
+        else None
     )
 
     profile_summary = {
@@ -1232,6 +1275,7 @@ def _build_clipper_profile_and_trust(
         "posts_count": posts_count,
         "is_verified": is_verified,
         "is_private": is_private,
+        "view_to_follower_ratio": view_to_follower_ratio,
         "profile_fetched_at": (
             _ensure_utc(primary.profile_fetched_at).isoformat()
             if primary and primary.profile_fetched_at
@@ -1284,10 +1328,10 @@ async def list_clippers(
             sess.scalars(
                 select(Clipper)
                 .options(
-                    joinedload(Clipper.accounts),
-                    joinedload(Clipper.reels).joinedload(Reel.campaign),
-                    joinedload(Clipper.reels).joinedload(Reel.snapshots),
-                    joinedload(Clipper.reels).joinedload(Reel.flags),
+                    selectinload(Clipper.accounts).selectinload(ClipperAccount.stats),
+                    selectinload(Clipper.reels).joinedload(Reel.campaign),
+                    selectinload(Clipper.reels).selectinload(Reel.snapshots),
+                    selectinload(Clipper.reels).selectinload(Reel.flags),
                 )
                 .order_by(Clipper.created_at.desc())
             )
@@ -1338,10 +1382,10 @@ async def get_clipper_detail(
         cl = sess.scalar(
             select(Clipper)
             .options(
-                joinedload(Clipper.accounts),
-                joinedload(Clipper.reels).joinedload(Reel.campaign),
-                joinedload(Clipper.reels).joinedload(Reel.snapshots),
-                joinedload(Clipper.reels).joinedload(Reel.flags),
+                selectinload(Clipper.accounts).selectinload(ClipperAccount.stats),
+                selectinload(Clipper.reels).joinedload(Reel.campaign),
+                selectinload(Clipper.reels).selectinload(Reel.snapshots),
+                selectinload(Clipper.reels).selectinload(Reel.flags),
             )
             .where(Clipper.id == clipper_id)
         )
@@ -1415,14 +1459,76 @@ async def get_clipper_detail(
             )
         reel_rows.sort(key=lambda item: (item["gained_views"], item["current_views"]), reverse=True)
 
+        # Build follower growth series across distinct accounts for the selected window
+        distinct_accs = _distinct_accounts(list(cl.accounts))
+        fol_points: list[tuple[datetime, int]] = []
+        for acc in distinct_accs:
+            for st in acc.stats:
+                if st.followers is not None:
+                    cap = _ensure_utc(st.captured_at)
+                    if cap is not None:
+                        fol_points.append((cap, int(st.followers)))
+        fol_points.sort(key=lambda x: x[0])
+
+        # Sum latest known followers per account at each capture timestamp in window
+        win_start = _ensure_utc(window.start_utc) or window.start_utc
+        win_end = _ensure_utc(window.end_utc) or window.end_utc
+        in_win_dates = sorted({cap.date().isoformat() for cap, _ in fol_points if win_start <= cap <= win_end})
+        growth_series: list[dict[str, Any]] = []
+        for d_iso in in_win_dates:
+            end_of_day = datetime.fromisoformat(f"{d_iso}T23:59:59+00:00")
+            day_sum = 0
+            any_found = False
+            for acc in distinct_accs:
+                valid_up_to = [
+                    st for st in acc.stats
+                    if st.followers is not None and (_ensure_utc(st.captured_at) or win_start) <= end_of_day
+                ]
+                if valid_up_to:
+                    latest_day = max(valid_up_to, key=lambda s: s.captured_at)
+                    day_sum += int(latest_day.followers or 0)
+                    any_found = True
+            if any_found:
+                growth_series.append({"date": d_iso, "label": d_iso[5:], "followers": day_sum})
+
+        # Compute follower delta in window
+        start_sum = 0
+        end_sum = 0
+        has_start = False
+        has_end = False
+        for acc in distinct_accs:
+            valid_stats = sorted(
+                [st for st in acc.stats if st.followers is not None and _ensure_utc(st.captured_at) is not None],
+                key=lambda s: s.captured_at,
+            )
+            if not valid_stats:
+                continue
+            before_start = [st for st in valid_stats if (_ensure_utc(st.captured_at) or win_start) <= win_start]
+            in_win = [st for st in valid_stats if win_start <= (_ensure_utc(st.captured_at) or win_start) <= win_end]
+            end_candidates = [st for st in valid_stats if (_ensure_utc(st.captured_at) or win_end) <= win_end]
+            if before_start:
+                start_sum += int(before_start[-1].followers or 0)
+                has_start = True
+            elif in_win:
+                start_sum += int(in_win[0].followers or 0)
+                has_start = True
+            if end_candidates:
+                end_sum += int(end_candidates[-1].followers or 0)
+                has_end = True
+        follower_delta = (end_sum - start_sum) if (has_start and has_end) else None
+
         return {
             "id": cl.id,
             "display_name": cl.display_name,
             "notes": cl.notes,
             "custom_cpm_rate": cl.custom_cpm_rate,
-            "accounts": [_serialize_clipper_account(a) for a in cl.accounts],
+            "accounts": [_serialize_clipper_account(a) for a in distinct_accs],
             "profile": profile_summary,
             "trust": trust_payload,
+            "follower_growth": {
+                "delta": follower_delta,
+                "series": growth_series,
+            },
             "reels": reel_rows,
             "graph_status": runtime.providers.graph.get_clipper_token_status(cl.id),
             "dashboard": dash,
@@ -1437,43 +1543,67 @@ async def refresh_clipper_profile(
 ) -> dict[str, Any]:
     with runtime.db.session() as sess:
         cl = sess.scalar(
-            select(Clipper).options(joinedload(Clipper.accounts)).where(Clipper.id == clipper_id)
+            select(Clipper)
+            .options(selectinload(Clipper.accounts).selectinload(ClipperAccount.stats))
+            .where(Clipper.id == clipper_id)
         )
         if cl is None:
             raise HTTPException(status_code=404, detail="Clipper not found")
         targets = [
-            (acc.id, acc.instagram_username, acc.graph_connected)
-            for acc in cl.accounts
+            (acc.id, acc.instagram_username, acc.owner_id, acc.graph_connected)
+            for acc in _distinct_accounts(list(cl.accounts))
             if acc.instagram_username
         ]
     if not targets:
         raise HTTPException(status_code=400, detail="No Instagram handles linked to this clipper.")
 
     fetched: list[tuple[int, Any]] = []
-    errors: list[str] = []
-    for acc_id, uname, is_graph in targets:
+    failed: list[tuple[int, str, str, str]] = []
+    for acc_id, uname, owner_id, is_graph in targets:
         try:
             prof = await runtime.providers.fetch_profile(
                 uname,
+                owner_id=owner_id,
                 graph_clipper_id=clipper_id,
                 owner_is_graph_connected=is_graph,
             )
             fetched.append((acc_id, prof))
         except ProviderError as exc:
-            errors.append(f"@{uname}: {exc.message}")
-
-    if not fetched and errors:
-        raise HTTPException(status_code=502, detail="; ".join(errors))
+            failed.append((acc_id, uname, exc.code.value, exc.message))
 
     with runtime.db.session() as sess:
         for acc_id, prof in fetched:
             acc_obj = sess.get(ClipperAccount, acc_id)
             if acc_obj is not None:
-                apply_profile_to_account(acc_obj, prof)
+                apply_profile_to_account(acc_obj, prof, session=sess)
+        for acc_id, _uname, err_code, err_msg in failed:
+            acc_obj = sess.get(ClipperAccount, acc_id)
+            if acc_obj is not None:
+                record_profile_failure(sess, acc_obj, error_code=err_code, error_message=err_msg)
+
+    errors = [f"@{uname}: {err_msg}" for _, uname, _, err_msg in failed]
+    if not fetched and errors:
+        raise HTTPException(status_code=502, detail="; ".join(errors))
 
     detail = await get_clipper_detail(clipper_id, range_expr=range_expr, runtime=runtime)
     detail["profile_refresh_warnings"] = errors
     return detail
+
+
+@api_router.post("/clippers/bulk-refresh-profile")
+async def bulk_refresh_clipper_profiles(
+    body: BulkClipperDeleteRequest,
+    runtime: AppRuntime = Depends(get_runtime),
+) -> dict[str, Any]:
+    refreshed = 0
+    failed = 0
+    for cid in body.clipper_ids:
+        try:
+            await refresh_clipper_profile(cid, runtime=runtime)
+            refreshed += 1
+        except HTTPException:
+            failed += 1
+    return {"ok": True, "refreshed": refreshed, "failed": failed}
 
 
 @api_router.post("/clippers")
@@ -1492,7 +1622,11 @@ async def create_clipper(body: ClipperCreate, runtime: AppRuntime = Depends(get_
             if clean and clean not in seen:
                 seen.add(clean)
                 sess.add(ClipperAccount(clipper_id=cl.id, instagram_username=clean, graph_connected=False))
-        return {"id": cl.id, "display_name": cl.display_name}
+        cid = cl.id
+        cname = cl.display_name
+    if seen:
+        asyncio.create_task(runtime.scheduler.refresh_due_profiles(force_all=False))
+    return {"id": cid, "display_name": cname}
 
 
 @api_router.patch("/clippers/{clipper_id}")
@@ -2440,7 +2574,20 @@ async def export_data(
 
     elif req.scope == "clippers":
         items = await list_clippers(range_expr=req.range_expr, verified_only=req.verified_only, runtime=runtime)
-        headers = ["Clipper", "Handles", "Reels", "Gained Views", "Current Views", "Payout", "Currency", "Custom CPM", "Followers", "Trust Score"]
+        headers = [
+            "Clipper",
+            "Handles",
+            "Reels",
+            "Gained Views",
+            "Current Views",
+            "Payout",
+            "Currency",
+            "Custom CPM",
+            "Followers",
+            "Followers As Of",
+            "Followers Source",
+            "Trust Score",
+        ]
         rows = [
             [
                 c["display_name"],
@@ -2452,6 +2599,11 @@ async def export_data(
                 currency,
                 float(c["custom_cpm_rate"]) if c.get("custom_cpm_rate") is not None else "",
                 int(c["profile"]["followers_count"]) if (c.get("profile") or {}).get("followers_count") is not None else "",
+                (c.get("profile") or {}).get("profile_fetched_at") or "",
+                ", ".join(
+                    f"@{a['instagram_username']}:{a.get('confidence', 'scraped')}"
+                    for a in c.get("accounts", [])
+                ),
                 int(c["trust"]["score"]) if (c.get("trust") or {}).get("score") is not None else "",
             ]
             for c in items

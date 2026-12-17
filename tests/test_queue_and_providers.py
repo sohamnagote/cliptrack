@@ -300,7 +300,8 @@ def test_parse_ig_profile_html_and_compact_counts() -> None:
     assert isinstance(prof, ProfileFetchResult)
     assert prof.username == "quickestcut"
     assert prof.full_name == "Quickest Cut"
-    assert prof.followers_count == 12400
+    # Abbreviated '12.4K' followers must NOT be parsed as a raw integer
+    assert prof.followers_count is None
     assert prof.following_count == 410
     assert prof.posts_count == 85
     assert prof.biography == "Daily viral edits & clips"

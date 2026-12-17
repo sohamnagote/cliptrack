@@ -26,6 +26,7 @@ from cliptrack.services.tracking import (
     load_settings,
     rate_config_from_settings,
     record_fetch_failure,
+    record_profile_failure,
 )
 
 logger = logging.getLogger(__name__)
@@ -390,28 +391,38 @@ class TrackingScheduler:
                 self.is_running_sync = False
 
     async def refresh_due_profiles(self, *, force_all: bool = False) -> int:
-        """Automatically refresh Instagram followers/posts for clipper accounts that are due."""
-        cutoff = datetime.now(UTC) - timedelta(hours=1)
+        """Automatically refresh Instagram followers/posts for clipper accounts at most once per 24h (deduped by owner_id)."""
         with self.db.session() as sess:
+            settings = load_settings(sess)
+            interval_h = float(settings.get("refresh_followers_hours", 24.0))
+            cutoff = datetime.now(UTC) - timedelta(hours=max(1.0, interval_h))
             accs = sess.scalars(
                 select(ClipperAccount).where(ClipperAccount.instagram_username != "")
             ).all()
-            targets: list[tuple[int, int, str, bool]] = []
+            targets: list[tuple[int, int, str, str | None, bool]] = []
+            seen_keys: set[str] = set()
             for acc in accs:
+                dedupe_key = f"id:{acc.owner_id}" if acc.owner_id else f"h:{acc.instagram_username.lower()}"
+                if dedupe_key in seen_keys:
+                    continue
                 fetched_at = acc.profile_fetched_at
                 if fetched_at is not None and fetched_at.tzinfo is None:
                     fetched_at = fetched_at.replace(tzinfo=UTC)
                 if force_all or fetched_at is None or fetched_at <= cutoff:
-                    targets.append((acc.id, acc.clipper_id, acc.instagram_username, bool(acc.graph_connected)))
+                    seen_keys.add(dedupe_key)
+                    targets.append(
+                        (acc.id, acc.clipper_id, acc.instagram_username, acc.owner_id, bool(acc.graph_connected))
+                    )
 
         updated = 0
-        for acc_id, clipper_id, uname, is_graph in targets:
+        for acc_id, clipper_id, uname, owner_id, is_graph in targets:
             if self.paused and not force_all:
                 break
             try:
                 prof = await asyncio.wait_for(
                     self.providers.fetch_profile(
                         uname,
+                        owner_id=owner_id,
                         graph_clipper_id=clipper_id,
                         owner_is_graph_connected=is_graph,
                     ),
@@ -420,10 +431,20 @@ class TrackingScheduler:
                 with self.db.session() as sess:
                     acc_obj = sess.get(ClipperAccount, acc_id)
                     if acc_obj is not None:
-                        apply_profile_to_account(acc_obj, prof)
+                        apply_profile_to_account(acc_obj, prof, session=sess)
                         updated += 1
                 if self.on_event is not None:
                     self.on_event("profile_updated", {"clipper_id": clipper_id, "username": uname})
+            except ProviderError as exc:
+                with self.db.session() as sess:
+                    acc_obj = sess.get(ClipperAccount, acc_id)
+                    if acc_obj is not None:
+                        record_profile_failure(
+                            sess,
+                            acc_obj,
+                            error_code=exc.code.value,
+                            error_message=exc.message,
+                        )
             except Exception as exc:
                 logger.debug("Background profile refresh skipped for @%s: %s", uname, exc)
         return updated

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Area, AreaChart, ResponsiveContainer } from "recharts";
+import { Area, AreaChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import {
   ArrowLeft,
   BadgeCheck,
@@ -23,6 +23,11 @@ import { ExportSplitButton } from "../components/ExportSplitButton";
 import { TimeRangeBar } from "../components/TimeRangeBar";
 import type { ClipperDetailResponse, ClipperItem } from "../types";
 import {
+  formatCompactNumber,
+  formatExactNumber,
+  formatRelativeAsOf,
+} from "../utils/numberFormat";
+import {
   applySelectionClick,
   type SelectionState,
   toggleSelectAllInView,
@@ -35,11 +40,16 @@ interface ClippersScreenProps {
   onClearInitialSelection?: () => void;
 }
 
-function formatCompactCount(val: number | null | undefined): string {
-  if (val === null || val === undefined) return "—";
-  if (val >= 1_000_000) return `${(val / 1_000_000).toFixed(val >= 10_000_000 ? 0 : 1)}M`;
-  if (val >= 1_000) return `${(val / 1_000).toFixed(val >= 10_000 ? 0 : 1)}K`;
-  return val.toLocaleString();
+function sourceBadgeTone(confidence: string | undefined): string {
+  if (confidence === "verified") return "bg-emerald-500/15 text-emerald-300 border-emerald-400/35";
+  if (confidence === "manual") return "bg-slate-500/20 text-slate-300 border-slate-400/30";
+  return "bg-[#0066cc]/12 text-[#0066cc] dark:text-[#2997ff] border-[#0066cc]/30";
+}
+
+function sourceBadgeLabel(confidence: string | undefined): string {
+  if (confidence === "verified") return "Verified";
+  if (confidence === "manual") return "Manual";
+  return "Scraped";
 }
 
 function trustBadgeStyle(score: number): string {
@@ -63,6 +73,9 @@ export function ClippersScreen({
 }: ClippersScreenProps) {
   const [clippers, setClippers] = useState<ClipperItem[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(initialSelectedClipperId);
+  const [sortBy, setSortBy] = useState<"recent" | "followers_desc" | "followers_asc" | "views_desc">("recent");
+  const [refreshingCardId, setRefreshingCardId] = useState<number | null>(null);
+  const [bulkRefreshing, setBulkRefreshing] = useState(false);
   const [detail, setDetail] = useState<ClipperDetailResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -126,7 +139,31 @@ export function ClippersScreen({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [selection.selectedIds.length]);
 
-  const orderedIds = useMemo(() => clippers.map((c) => c.id), [clippers]);
+  const sortedClippers = useMemo(() => {
+    const arr = [...clippers];
+    if (sortBy === "followers_desc") {
+      arr.sort((a, b) => {
+        const fa = a.profile?.followers_count;
+        const fb = b.profile?.followers_count;
+        if (fa === null || fa === undefined) return 1;
+        if (fb === null || fb === undefined) return -1;
+        return fb - fa;
+      });
+    } else if (sortBy === "followers_asc") {
+      arr.sort((a, b) => {
+        const fa = a.profile?.followers_count;
+        const fb = b.profile?.followers_count;
+        if (fa === null || fa === undefined) return 1;
+        if (fb === null || fb === undefined) return -1;
+        return fa - fb;
+      });
+    } else if (sortBy === "views_desc") {
+      arr.sort((a, b) => b.gained_views - a.gained_views);
+    }
+    return arr;
+  }, [clippers, sortBy]);
+
+  const orderedIds = useMemo(() => sortedClippers.map((c) => c.id), [sortedClippers]);
   const selectedSet = useMemo(() => new Set(selection.selectedIds), [selection.selectedIds]);
   const allSelected = orderedIds.length > 0 && orderedIds.every((id) => selectedSet.has(id));
 
@@ -229,6 +266,7 @@ export function ClippersScreen({
 
   const handleRefreshProfile = async (clipperId: number) => {
     setRefreshingProfile(true);
+    setRefreshingCardId(clipperId);
     setProfileNotice(null);
     try {
       const updated = await api.refreshClipperProfile(clipperId, rangeExpr);
@@ -238,11 +276,23 @@ export function ClippersScreen({
       } else {
         setProfileNotice("Instagram profile followers, posts & trust score refreshed.");
       }
-      void loadList();
+      await loadList();
     } catch (err) {
       setProfileNotice(err instanceof Error ? err.message : "Could not refresh Instagram profile.");
     } finally {
       setRefreshingProfile(false);
+      setRefreshingCardId(null);
+    }
+  };
+
+  const handleBulkRefreshFollowers = async () => {
+    if (selection.selectedIds.length === 0) return;
+    setBulkRefreshing(true);
+    try {
+      await api.bulkRefreshClipperProfiles(selection.selectedIds);
+      await loadList();
+    } finally {
+      setBulkRefreshing(false);
     }
   };
 
@@ -384,23 +434,32 @@ export function ClippersScreen({
         )}
 
         {/* Instagram Profile Stats & Trust KPIs */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 tabular-nums">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-3 tabular-nums">
           <div className="glass-panel p-4">
             <div className="text-[11px] text-slate-400">Followers</div>
-            <div className="text-xl font-semibold text-white mt-1" title={prof.followers_count?.toLocaleString() ?? undefined}>
-              {formatCompactCount(prof.followers_count)}
+            <div
+              className="text-xl font-semibold text-white mt-1"
+              title={
+                detail.accounts.length > 0
+                  ? detail.accounts
+                      .map((a) => `@${a.instagram_username}: ${formatExactNumber(a.followers_count)}`)
+                      .join(" · ")
+                  : formatExactNumber(prof.followers_count)
+              }
+            >
+              {formatExactNumber(prof.followers_count)}
             </div>
           </div>
           <div className="glass-panel p-4">
             <div className="text-[11px] text-slate-400">Following</div>
             <div className="text-xl font-semibold text-white mt-1">
-              {formatCompactCount(prof.following_count)}
+              {formatExactNumber(prof.following_count)}
             </div>
           </div>
           <div className="glass-panel p-4">
             <div className="text-[11px] text-slate-400">IG Posts</div>
             <div className="text-xl font-semibold text-white mt-1">
-              {formatCompactCount(prof.posts_count)}
+              {formatExactNumber(prof.posts_count)}
             </div>
           </div>
           <div className="glass-panel p-4">
@@ -418,10 +477,89 @@ export function ClippersScreen({
           <div className="glass-panel p-4">
             <div className="text-[11px] text-slate-400">Avg Views / Post</div>
             <div className="text-xl font-semibold text-white mt-1">
-              {trust.avg_views_per_reel > 0 ? formatCompactCount(Math.round(trust.avg_views_per_reel)) : "—"}
+              {trust.avg_views_per_reel > 0 ? formatExactNumber(Math.round(trust.avg_views_per_reel)) : "—"}
+            </div>
+          </div>
+          <div className="glass-panel p-4">
+            <div className="text-[11px] text-slate-400">View / Follower</div>
+            <div className="text-xl font-semibold text-white mt-1">
+              {prof.view_to_follower_ratio !== null && prof.view_to_follower_ratio !== undefined
+                ? `${prof.view_to_follower_ratio.toFixed(2)}x`
+                : "—"}
             </div>
           </div>
         </div>
+
+        {/* Per-Account Breakdown */}
+        {detail.accounts.length > 0 && (
+          <div className="glass-panel p-4 space-y-2">
+            <div className="text-xs font-semibold text-white">Linked Accounts</div>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5 text-xs tabular-nums">
+              {detail.accounts.map((acc) => (
+                <div
+                  key={acc.id}
+                  className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-white/[0.03] border border-white/10"
+                >
+                  <div className="min-w-0">
+                    <div className="font-medium text-white truncate">@{acc.instagram_username}</div>
+                    <div
+                      className="text-[11px] text-slate-400"
+                      title={acc.profile_fetched_at ? new Date(acc.profile_fetched_at).toLocaleString() : undefined}
+                    >
+                      as of {formatRelativeAsOf(acc.profile_fetched_at)}
+                    </div>
+                  </div>
+                  <div className="text-right shrink-0 space-y-1">
+                    <div className="font-semibold text-white">{formatExactNumber(acc.followers_count)}</div>
+                    <div className="flex items-center justify-end gap-1">
+                      <span
+                        className={`px-1.5 py-0.5 rounded-full text-[10px] border ${sourceBadgeTone(acc.confidence)}`}
+                      >
+                        {sourceBadgeLabel(acc.confidence)}
+                      </span>
+                      {acc.stale && (
+                        <span
+                          title={acc.last_profile_error ?? "Last follower fetch failed"}
+                          className="px-1.5 py-0.5 rounded-full text-[10px] bg-amber-500/15 text-amber-300 border border-amber-400/35"
+                        >
+                          Stale
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Follower Growth Chart */}
+        {detail.follower_growth && detail.follower_growth.series.length > 0 && (
+          <div className="glass-panel p-5 space-y-3">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-semibold text-white">Follower Growth</h3>
+                <p className="text-xs text-slate-400">Append-only account_stats history ({rangeExpr})</p>
+              </div>
+              {detail.follower_growth.delta !== null && (
+                <span className="text-xs font-semibold text-emerald-300 tabular-nums">
+                  {detail.follower_growth.delta >= 0 ? "+" : ""}
+                  {formatExactNumber(detail.follower_growth.delta)} followers
+                </span>
+              )}
+            </div>
+            <div className="h-44">
+              <ResponsiveContainer width="100%" height="100%">
+                <AreaChart data={detail.follower_growth.series}>
+                  <XAxis dataKey="label" axisLine={false} tickLine={false} tick={{ fill: "#6E6E73", fontSize: 11 }} />
+                  <YAxis axisLine={false} tickLine={false} tickFormatter={(v: number) => formatCompactNumber(v)} tick={{ fill: "#6E6E73", fontSize: 11 }} width={44} />
+                  <Tooltip formatter={(val) => [formatExactNumber(Number(val ?? 0)), "Followers"]} />
+                  <Area type="monotone" dataKey="followers" stroke="#0071e3" fill="rgba(0,113,227,0.16)" strokeWidth={2} />
+                </AreaChart>
+              </ResponsiveContainer>
+            </div>
+          </div>
+        )}
 
         {/* Campaign Performance KPIs */}
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4 tabular-nums">
@@ -621,6 +759,17 @@ export function ClippersScreen({
               <span>Select all</span>
             </label>
           )}
+          <select
+            value={sortBy}
+            onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
+            aria-label="Sort clippers"
+            className="glass-input px-3 py-1.5 text-xs"
+          >
+            <option value="recent">Sort: Recent</option>
+            <option value="followers_desc">Sort: Followers (High–Low)</option>
+            <option value="followers_asc">Sort: Followers (Low–High)</option>
+            <option value="views_desc">Sort: Views Gained</option>
+          </select>
           <ExportSplitButton scope="clippers" rangeExpr={rangeExpr} />
           <button
             type="button"
@@ -658,8 +807,18 @@ export function ClippersScreen({
         </div>
       ) : (
         <div className="grid grid-cols-[repeat(auto-fill,minmax(280px,1fr))] gap-4">
-          {clippers.map((cl) => {
+          {sortedClippers.map((cl) => {
             const isSelected = selectedSet.has(cl.id);
+            const perAccTip =
+              cl.accounts.length > 0
+                ? cl.accounts
+                    .map(
+                      (a) =>
+                        `@${a.instagram_username}: ${formatExactNumber(a.followers_count)} (${sourceBadgeLabel(a.confidence)}, ${formatRelativeAsOf(a.profile_fetched_at)})`
+                    )
+                    .join("\n")
+                : formatExactNumber(cl.profile?.followers_count);
+            const anyStale = cl.accounts.some((a) => a.stale);
             return (
               <div
                 key={cl.id}
@@ -771,16 +930,38 @@ export function ClippersScreen({
                         Auto
                       </span>
                     )}
+                    {anyStale && (
+                      <span
+                        title={cl.accounts.find((a) => a.stale)?.last_profile_error ?? "Last follower fetch failed"}
+                        className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-amber-500/15 text-amber-300 border border-amber-400/35 shrink-0"
+                      >
+                        Stale
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      disabled={refreshingCardId === cl.id}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void handleRefreshProfile(cl.id);
+                      }}
+                      title="Refresh followers"
+                      aria-label={`Refresh followers for ${cl.display_name}`}
+                      className="ml-auto inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium bg-white/[0.05] hover:bg-white/[0.1] border border-white/10 text-slate-300"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${refreshingCardId === cl.id ? "animate-spin" : ""}`} />
+                      <span>{refreshingCardId === cl.id ? "Syncing" : "Refresh"}</span>
+                    </button>
                   </div>
                 </div>
 
                 <div className="flex items-center gap-4 text-[11px] text-slate-300 tabular-nums">
-                  <span>
-                    <strong className="text-white">{formatCompactCount(cl.profile?.followers_count)}</strong>{" "}
+                  <span title={perAccTip}>
+                    <strong className="text-white">{formatCompactNumber(cl.profile?.followers_count)}</strong>{" "}
                     <span className="text-slate-400">followers</span>
                   </span>
-                  <span>
-                    <strong className="text-white">{formatCompactCount(cl.profile?.posts_count)}</strong>{" "}
+                  <span title={formatExactNumber(cl.profile?.posts_count)}>
+                    <strong className="text-white">{formatCompactNumber(cl.profile?.posts_count)}</strong>{" "}
                     <span className="text-slate-400">posts</span>
                   </span>
                   <span className="text-slate-400 ml-auto">
@@ -830,6 +1011,15 @@ export function ClippersScreen({
           <span className="text-xs font-semibold text-white tabular-nums">
             {selection.selectedIds.length} selected
           </span>
+          <button
+            type="button"
+            disabled={bulkRefreshing}
+            onClick={() => void handleBulkRefreshFollowers()}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium bg-[#0066cc] hover:bg-[#0071e3] text-white"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${bulkRefreshing ? "animate-spin" : ""}`} />
+            {bulkRefreshing ? "Refreshing..." : "Refresh followers"}
+          </button>
           <button
             type="button"
             onClick={() => {

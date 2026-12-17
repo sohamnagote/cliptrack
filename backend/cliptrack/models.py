@@ -209,8 +209,39 @@ class ClipperAccount(Base):
     profile_fetched_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    last_profile_error_code: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    last_profile_error: Mapped[str | None] = mapped_column(String(500), nullable=True)
 
     clipper: Mapped[Clipper] = relationship(back_populates="accounts")
+    stats: Mapped[list[AccountStat]] = relationship(
+        back_populates="account", cascade="all, delete-orphan", order_by="AccountStat.captured_at"
+    )
+
+
+class AccountStat(Base):
+    """Append-only follower/profile snapshot history per Instagram account."""
+
+    __tablename__ = "account_stats"
+    __table_args__ = (
+        Index("ix_account_stats_account_captured", "account_id", "captured_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    account_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("clipper_accounts.id", ondelete="CASCADE"), nullable=False
+    )
+    captured_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )
+    followers: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    following: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    posts_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    source_provider: Mapped[str] = mapped_column(String(32), nullable=False, default="session")
+    confidence: Mapped[str] = mapped_column(String(16), nullable=False, default="scraped")
+    error_code: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    error_message: Mapped[str | None] = mapped_column(String(500), nullable=True)
+
+    account: Mapped[ClipperAccount] = relationship(back_populates="stats")
 
 
 class Reel(Base):

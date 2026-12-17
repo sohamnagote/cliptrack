@@ -200,8 +200,16 @@ def _extract_meta_content(page_html: str, *keys: str) -> str | None:
     return None
 
 
+def _parse_exact_integer(raw: str) -> int | None:
+    """Parse exact integer strings like '1,151' or '30'; reject abbreviated values like '1.2M'."""
+    cleaned = raw.strip().replace(",", "")
+    if not cleaned or not cleaned.isdigit():
+        return None
+    return int(cleaned)
+
+
 def parse_ig_profile_html(page_html: str, username: str) -> ProfileFetchResult | None:
-    """Parse public Instagram profile HTML meta tags (followers, following, posts, avatar, full name, bio)."""
+    """Parse public Instagram profile HTML meta tags using exact integer counts only."""
     clean_handle = username.strip().lstrip("@").lower()
     og_desc = _extract_meta_content(page_html, "og:description", "description")
     desc = _extract_meta_content(page_html, "description")
@@ -220,9 +228,9 @@ def parse_ig_profile_html(page_html: str, username: str) -> ProfileFetchResult |
             flags=re.IGNORECASE,
         )
         if m_counts:
-            followers = parse_compact_count(m_counts.group(1))
-            following = parse_compact_count(m_counts.group(2))
-            posts = parse_compact_count(m_counts.group(3))
+            followers = _parse_exact_integer(m_counts.group(1))
+            following = _parse_exact_integer(m_counts.group(2))
+            posts = _parse_exact_integer(m_counts.group(3))
             break
 
     if followers is None and og_title is None:
@@ -906,8 +914,8 @@ class SessionProvider:
                 self._fetch_via_hidden_browser_sync, link.shortcode, link.canonical_url
             )
 
-    async def fetch_profile(self, username: str) -> ProfileFetchResult:
-        """Fetch Instagram profile summary (followers, following, posts, bio, avatar)."""
+    async def fetch_profile(self, username: str, *, owner_id: str | None = None) -> ProfileFetchResult:
+        """Fetch Instagram profile summary with raw integer counts (never abbreviated text)."""
         clean = username.strip().lstrip("@").lower()
         if not clean or clean.isdigit():
             raise ProviderError(
@@ -916,8 +924,41 @@ class SessionProvider:
                 provider=self.name,
                 retryable=False,
             )
+
+        # 1) Try authenticated raw-integer endpoint by owner_id when available
+        if owner_id and owner_id.isdigit():
+            try:
+                cookies, csrf = self._build_cookie_jar()
+                headers = self._build_headers(csrf, referer="https://www.instagram.com/")
+                info_url = f"https://www.instagram.com/api/v1/users/{owner_id}/info/"
+                code_api, body_api, _, _ = await self._http_get(info_url, cookies=cookies, headers=headers)
+                if code_api == 200:
+                    payload = json.loads(body_api)
+                    u = payload.get("user") if isinstance(payload, dict) else None
+                    if isinstance(u, dict) and isinstance(u.get("follower_count"), int):
+                        resolved_handle = str(u.get("username") or clean).strip().lstrip("@").lower()
+                        return ProfileFetchResult(
+                            username=resolved_handle,
+                            owner_id=str(u.get("pk") or u.get("id") or owner_id),
+                            full_name=u.get("full_name") or None,
+                            biography=u.get("biography") or None,
+                            profile_pic_url=u.get("profile_pic_url") or None,
+                            followers_count=int(u["follower_count"]),
+                            following_count=int(u["following_count"]) if isinstance(u.get("following_count"), int) else None,
+                            posts_count=int(u["media_count"]) if isinstance(u.get("media_count"), int) else None,
+                            is_private=bool(u.get("is_private", False)),
+                            is_verified=bool(u.get("is_verified", False)),
+                            fetched_at=datetime.now(UTC),
+                            source_provider=self.name,
+                        )
+            except ProviderError as exc:
+                if exc.code == ProviderErrorCode.RATE_LIMITED:
+                    raise
+            except Exception:
+                pass
+
         profile_url = f"https://www.instagram.com/{clean}/"
-        # Public profile page HTML serves og:description + og:title cleanly without risking burner session flags
+        # 2) Public profile page HTML (accepts exact integers only; rejects abbreviated counts)
         status_code, body, _, final_url = await self._http_get(
             profile_url,
             cookies={},
@@ -934,6 +975,13 @@ class SessionProvider:
             raise ProviderError(
                 ProviderErrorCode.NOT_FOUND,
                 f"Instagram profile @{clean} not found.",
+                provider=self.name,
+                retryable=False,
+            )
+        if "checkpoint_required" in body or "/challenge/" in final_url:
+            raise ProviderError(
+                ProviderErrorCode.AUTH_FAILED,
+                "CHECKPOINT_REQUIRED: Instagram requested verification challenge.",
                 provider=self.name,
                 retryable=False,
             )

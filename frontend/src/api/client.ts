@@ -325,6 +325,12 @@ export const api = {
       body: JSON.stringify({ clipper_ids: clipperIds, delete_reels: deleteReels }),
     }),
 
+  bulkRefreshClipperProfiles: (clipperIds: number[]) =>
+    request<{ ok: boolean; refreshed: number; failed: number }>("/api/clippers/bulk-refresh-profile", {
+      method: "POST",
+      body: JSON.stringify({ clipper_ids: clipperIds, delete_reels: false }),
+    }),
+
   connectClipperGraph: (id: number) =>
     request<{ auth_url: string; state: string; redirect_uri: string }>(`/api/clippers/${id}/graph/connect`, {
       method: "POST",

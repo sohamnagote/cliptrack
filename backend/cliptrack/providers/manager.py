@@ -338,6 +338,7 @@ class ProviderManager:
         self,
         username: str,
         *,
+        owner_id: str | None = None,
         graph_clipper_id: int | None = None,
         owner_is_graph_connected: bool = False,
     ) -> ProfileFetchResult:
@@ -351,7 +352,7 @@ class ProviderManager:
                 logger.info("Graph profile fallback to public fetch for %s: %s", username, exc.message)
 
         return await self.scrape_queue.run(
-            lambda: self.session.fetch_profile(username),
+            lambda: self.session.fetch_profile(username, owner_id=owner_id),
             limiter=self.scrape_limiter,
             max_attempts=1,
         )

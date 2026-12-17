@@ -108,6 +108,7 @@ def test_end_to_end_campaign_clipper_duplicate_and_manual_payout(api_client: Tes
     async def _fake_fetch_profile(
         username: str,
         *,
+        owner_id: str | None = None,
         graph_clipper_id: int | None = None,
         owner_is_graph_connected: bool = False,
     ) -> ProfileFetchResult:
