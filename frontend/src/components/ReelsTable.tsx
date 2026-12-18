@@ -14,6 +14,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { desktopBridge } from "../api/client";
+import { MoneyAmount } from "./MoneyAmount";
 import { pushToast } from "./ToastHost";
 import { canonicalReelUrl, copyTextReliably } from "../utils/clipboard";
 import type { ReelListItem } from "../types";
@@ -482,6 +483,7 @@ export function ReelsTable({
               <col style={{ width: "104px" }} />
               <col style={{ width: "112px" }} />
               {showCountedCol && <col style={{ width: "128px" }} />}
+              <col style={{ width: "104px" }} />
               {showVel && <col style={{ width: "96px" }} />}
               {showTrend && <col style={{ width: "112px" }} />}
               <col style={{ width: "172px" }} />
@@ -518,6 +520,7 @@ export function ReelsTable({
                     Counted
                   </th>
                 )}
+                <th className="py-2.5 px-3 text-right">Payout</th>
                 {showVel && <th className="py-2.5 px-3 text-right">24h Vel</th>}
                 {showTrend && <th className="py-2.5 px-3 text-center">Trend</th>}
                 <th className="py-2.5 px-3">Status</th>
@@ -675,6 +678,17 @@ export function ReelsTable({
                         </div>
                       </td>
                     )}
+
+                    <td
+                      className="px-3 align-middle text-right font-medium text-emerald-400 whitespace-nowrap"
+                      title={r.payout_excluded_reason ? `Excluded: ${r.payout_excluded_reason}` : undefined}
+                    >
+                      {r.payout_excluded_reason ? (
+                        <span className="text-slate-500">—</span>
+                      ) : (
+                        <MoneyAmount amount={r.payout ?? 0} currency={r.currency || "USD"} />
+                      )}
+                    </td>
 
                     {showVel && (
                       <td className="px-3 align-middle text-right text-slate-300 whitespace-nowrap">
