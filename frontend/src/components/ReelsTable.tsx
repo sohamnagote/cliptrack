@@ -14,7 +14,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { desktopBridge } from "../api/client";
-import { MoneyAmount } from "./MoneyAmount";
+import { UsdMoney } from "./ContainerTextFlip";
 import { pushToast } from "./ToastHost";
 import { canonicalReelUrl, copyTextReliably } from "../utils/clipboard";
 import type { ReelListItem } from "../types";
@@ -686,7 +686,7 @@ export function ReelsTable({
                       {r.payout_excluded_reason ? (
                         <span className="text-slate-500">—</span>
                       ) : (
-                        <MoneyAmount amount={r.payout ?? 0} currency={r.currency || "USD"} />
+                        <UsdMoney amount={r.payout ?? 0} currency={r.currency || "USD"} />
                       )}
                     </td>
 
