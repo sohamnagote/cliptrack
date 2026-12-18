@@ -1,5 +1,10 @@
-import { useEffect, useState } from "react";
-import { AlertTriangle, CheckCircle2, ExternalLink, FolderOpen, RotateCcw, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { AlertTriangle, CheckCircle2, Copy, ExternalLink, FolderOpen, RotateCcw, X } from "lucide-react";
+import {
+  closeCopyFallbackModal,
+  copyTextReliably,
+  subscribeCopyFallback,
+} from "../utils/clipboard";
 
 export interface AppToast {
   id: string;
@@ -40,17 +45,32 @@ export function dismissToast(id: string): void {
 
 export function ToastHost() {
   const [items, setItems] = useState<AppToast[]>(toasts);
+  const [manualCopyText, setManualCopyText] = useState<string | null>(null);
+  const manualRef = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
     listeners.add(setItems);
+    const unsubFallback = subscribeCopyFallback(setManualCopyText);
     return () => {
       listeners.delete(setItems);
+      unsubFallback();
     };
   }, []);
 
-  if (items.length === 0) return null;
+  useEffect(() => {
+    if (manualCopyText !== null) {
+      window.setTimeout(() => {
+        manualRef.current?.focus();
+        manualRef.current?.select();
+      }, 30);
+    }
+  }, [manualCopyText]);
+
+  if (items.length === 0 && manualCopyText === null) return null;
 
   return (
+    <>
+    {items.length > 0 && (
     <div
       aria-live="polite"
       className="fixed bottom-5 right-5 z-50 flex flex-col gap-2 max-w-md pointer-events-none"
@@ -114,5 +134,68 @@ export function ToastHost() {
         </div>
       ))}
     </div>
+    )}
+
+    {manualCopyText !== null && (
+      <div
+        className="fixed inset-0 z-[110] flex items-center justify-center bg-black/60 p-4"
+        onClick={closeCopyFallbackModal}
+      >
+        <div
+          className="glass-panel w-full max-w-lg p-6 space-y-4 bg-white dark:bg-[#1C1C1E]"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="flex items-center justify-between">
+            <div>
+              <h3 className="text-sm font-semibold text-[#1D1D1F] dark:text-white">Copy didn&apos;t work</h3>
+              <p className="text-xs text-[#6E6E73] dark:text-[#98A2B3] mt-0.5">
+                Press Ctrl+C to copy the selected links below.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={closeCopyFallbackModal}
+              aria-label="Close copy dialog"
+              className="p-1.5 rounded-lg text-[#6E6E73] hover:text-[#1D1D1F] dark:hover:text-white"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <textarea
+            ref={manualRef}
+            readOnly
+            value={manualCopyText}
+            rows={6}
+            onFocus={(e) => e.currentTarget.select()}
+            className="glass-input w-full px-3 py-2 text-xs font-mono"
+          />
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={closeCopyFallbackModal}
+              className="px-3 py-1.5 rounded-full text-xs bg-black/5 dark:bg-white/10 text-[#1D1D1F] dark:text-white"
+            >
+              Close
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                manualRef.current?.select();
+                void copyTextReliably(manualCopyText, {
+                  onManualFallback: () => {},
+                }).then((res) => {
+                  if (res.ok) closeCopyFallbackModal();
+                });
+              }}
+              className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-xs font-medium bg-[#0066cc] hover:bg-[#0071e3] text-white"
+            >
+              <Copy className="w-3.5 h-3.5" />
+              Copy
+            </button>
+          </div>
+        </div>
+      </div>
+    )}
+    </>
   );
 }

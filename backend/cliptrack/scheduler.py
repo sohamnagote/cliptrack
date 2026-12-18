@@ -173,7 +173,7 @@ class TrackingScheduler:
                         self._in_flight_ids.discard(rid)
 
             while self._priority_queue:
-                worker_count = min(3, max(1, len(self._priority_queue)))
+                worker_count = min(5, max(1, len(self._priority_queue)))
                 await asyncio.gather(*(_worker() for _ in range(worker_count)))
         finally:
             self.is_running_sync = False
@@ -229,7 +229,7 @@ class TrackingScheduler:
                     graph_clipper_id=clipper_id,
                     owner_is_graph_connected=graph_connected,
                 ),
-                timeout=90.0,
+                timeout=35.0,
             )
             with self.db.session() as sess:
                 snap = ingest_fetch_result(
@@ -288,7 +288,7 @@ class TrackingScheduler:
                 "error": exc.message,
             }
         except TimeoutError:
-            msg = "Fetch timed out after 90s."
+            msg = "Fetch timed out after 35s."
             logger.warning("Timeout refreshing reel %s", reel_id)
             with self.db.session() as sess:
                 record_fetch_failure(
@@ -331,6 +331,15 @@ class TrackingScheduler:
     async def run_due_refresh(self, *, reason: str = "manual", force_all: bool = False) -> dict[str, int]:
         """Refresh all due reels (or all active reels when force_all=True)."""
         if self._tick_lock.locked():
+            if force_all:
+                with self.db.session() as sess:
+                    reels = sess.scalars(
+                        select(Reel).where(
+                            Reel.deleted_at.is_(None),
+                            Reel.status.in_(["queued", "active", "flagged", "needs_owner"]),
+                        )
+                    ).all()
+                    self.enqueue_priority([r.id for r in reels])
             return {"refreshed": 0, "failed": 0, "skipped": 1}
 
         async with self._tick_lock:
@@ -383,7 +392,7 @@ class TrackingScheduler:
                                 failed += 1
 
                 if pending or self._priority_queue:
-                    await _due_worker()
+                    await asyncio.gather(*[_due_worker() for _ in range(5)])
                 await self.refresh_due_profiles(force_all=force_all)
                 self.last_run_at = datetime.now(UTC)
                 return {"refreshed": refreshed, "failed": failed, "skipped": 0}

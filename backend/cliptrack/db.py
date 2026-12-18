@@ -143,7 +143,7 @@ def _reconcile_legacy_schema(engine: Engine) -> None:
         conn.execute(text("INSERT INTO alembic_version (version_num) VALUES ('0005_mobile_remote_access')"))
 
 
-def _is_db_at_head(db_path: Path, head_rev: str = "0005_mobile_remote_access") -> bool:
+def _is_db_at_head(db_path: Path, head_rev: str = "0006_account_stats") -> bool:
     if not db_path.is_file() or db_path.stat().st_size == 0:
         return False
     conn = sqlite3.connect(str(db_path))

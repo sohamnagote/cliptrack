@@ -421,6 +421,30 @@ export function SettingsScreen({ theme, onChangeTheme, onDataChanged }: Settings
               </option>
             </select>
           </div>
+          <div>
+            <label className="text-[#6E6E73] dark:text-[#8E8E93]">Copy format</label>
+            <select
+              value={form.copy_format ?? "blank_line"}
+              onChange={(e) =>
+                setForm({
+                  ...form,
+                  copy_format: e.target.value as "blank_line" | "no_gap" | "numbered",
+                })
+              }
+              aria-label="Copy format"
+              className="glass-input w-full mt-1 px-3 py-2"
+            >
+              <option value="blank_line" className="bg-white dark:bg-[#161619] text-[#1D1D1F] dark:text-[#F5F5F7]">
+                Blank line between (default)
+              </option>
+              <option value="no_gap" className="bg-white dark:bg-[#161619] text-[#1D1D1F] dark:text-[#F5F5F7]">
+                No gap (one per line)
+              </option>
+              <option value="numbered" className="bg-white dark:bg-[#161619] text-[#1D1D1F] dark:text-[#F5F5F7]">
+                Numbered (1. link)
+              </option>
+            </select>
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-6 pt-1">

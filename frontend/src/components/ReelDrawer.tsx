@@ -11,7 +11,9 @@ import {
 } from "recharts";
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
+  Copy,
   ExternalLink,
   GitCompare,
   PenLine,
@@ -20,6 +22,8 @@ import {
   X,
 } from "lucide-react";
 import { api, desktopBridge } from "../api/client";
+import { pushToast } from "./ToastHost";
+import { canonicalReelUrl, copyTextReliably } from "../utils/clipboard";
 import type { CrossCheckResponse, ReelDetailResponse } from "../types";
 
 interface ReelDrawerProps {
@@ -43,6 +47,18 @@ export function ReelDrawer({ reelId, rangeExpr, onClose, onChanged }: ReelDrawer
   // Cross-check state
   const [provA, setProvA] = useState<"session" | "ytdlp" | "graph">("session");
   const [provB, setProvB] = useState<"session" | "ytdlp" | "graph">("ytdlp");
+  const [copiedLink, setCopiedLink] = useState(false);
+
+  const handleCopyLink = async () => {
+    if (!detail) return;
+    const url = canonicalReelUrl(detail.shortcode);
+    const res = await copyTextReliably(url);
+    if (res.ok) {
+      setCopiedLink(true);
+      pushToast({ tone: "success", title: "Link copied", detail: url, durationMs: 2500 });
+      window.setTimeout(() => setCopiedLink(false), 1500);
+    }
+  };
 
   useEffect(() => {
     if (reelId === null) return;
@@ -185,19 +201,50 @@ export function ReelDrawer({ reelId, rangeExpr, onClose, onChanged }: ReelDrawer
                 {detail.clipper_name} · {detail.campaign_name}
               </p>
             )}
+            {detail && (
+              <div className="flex items-center gap-1.5 mt-1.5 max-w-[260px]">
+                <span
+                  title={canonicalReelUrl(detail.shortcode)}
+                  className="text-[11px] font-mono text-[#6E6E73] dark:text-slate-400 truncate"
+                >
+                  {canonicalReelUrl(detail.shortcode)}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyLink()}
+                  aria-label="Copy canonical reel URL"
+                  title="Copy link"
+                  className="p-1 rounded-md hover:bg-black/5 dark:hover:bg-white/10 text-[#6E6E73] dark:text-slate-400 hover:text-[#1D1D1F] dark:hover:text-white shrink-0"
+                >
+                  {copiedLink ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="flex items-center gap-2">
             {detail && (
-              <button
-                type="button"
-                onClick={() => void desktopBridge.openExternal(detail.url)}
-                aria-label="Open on Instagram"
-                className="ct-press flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs bg-white/10 text-slate-200 hover:bg-white/15"
-              >
-                <ExternalLink className="w-3.5 h-3.5" />
-                Instagram
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyLink()}
+                  aria-label="Copy link"
+                  title="Copy clean canonical reel URL"
+                  className="flex items-center justify-center gap-1.5 min-w-[92px] px-2.5 py-1.5 rounded-xl text-xs bg-black/5 dark:bg-white/10 text-[#1D1D1F] dark:text-slate-200 hover:bg-black/10 dark:hover:bg-white/15"
+                >
+                  {copiedLink ? <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" /> : <Copy className="w-3.5 h-3.5 shrink-0" />}
+                  <span>{copiedLink ? "Copied" : "Copy link"}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void desktopBridge.openExternal(canonicalReelUrl(detail.shortcode))}
+                  aria-label="Open on Instagram"
+                  className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs bg-black/5 dark:bg-white/10 text-[#1D1D1F] dark:text-slate-200 hover:bg-black/10 dark:hover:bg-white/15"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  Instagram
+                </button>
+              </>
             )}
             <button
               type="button"

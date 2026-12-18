@@ -462,6 +462,8 @@ export interface PayoutReportResponse {
   campaign_summaries?: Record<string, CampaignPayoutSummary>;
 }
 
+export type CopyFormat = "blank_line" | "no_gap" | "numbered";
+
 export interface AppSettings {
   timezone: string;
   currency: string;
@@ -479,6 +481,7 @@ export interface AppSettings {
   provider_order: Array<"session" | "ytdlp" | "graph">;
   tracking_paused: boolean;
   auto_create_clippers: boolean;
+  copy_format?: CopyFormat;
 }
 
 export interface TrashReelItem {
@@ -558,6 +561,7 @@ export interface PyWebViewBridge {
   set_titlebar_theme: (theme: "dark" | "light") => Promise<void>;
   open_external: (url: string) => Promise<boolean>;
   read_clipboard: () => Promise<string>;
+  copy_to_clipboard?: (text: string) => Promise<boolean>;
   open_file: (path: string) => Promise<boolean>;
   show_in_folder: (path: string) => Promise<boolean>;
 }

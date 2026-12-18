@@ -6,6 +6,7 @@ import type {
   CampaignItem,
   ClipperDetailResponse,
   ClipperItem,
+  CopyFormat,
   CrossCheckResponse,
   DashboardResponse,
   HealthResponse,
@@ -88,12 +89,14 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
   if (!resp.ok) {
     let msg = `HTTP ${resp.status}`;
-    try {
-      const errJson = (await resp.json()) as { detail?: string };
-      if (errJson.detail) msg = errJson.detail;
-    } catch {
-      const txt = await resp.text();
-      if (txt) msg = txt;
+    const raw = await resp.text();
+    if (raw) {
+      try {
+        const errJson = JSON.parse(raw) as { detail?: string };
+        msg = errJson.detail || raw;
+      } catch {
+        msg = raw;
+      }
     }
     throw new Error(msg);
   }
@@ -124,14 +127,23 @@ export const desktopBridge = {
   },
   readClipboard: async (): Promise<string> => {
     try {
+      const bridgeTxt = await window.pywebview?.api?.read_clipboard?.();
+      if (typeof bridgeTxt === "string" && bridgeTxt.length > 0) return bridgeTxt;
+    } catch {
+      // fallback to browser clipboard
+    }
+    try {
       if (navigator.clipboard?.readText) {
         const txt = await navigator.clipboard.readText();
         if (txt) return txt;
       }
     } catch {
-      // fallback to native bridge
+      // ignore
     }
-    return (await window.pywebview?.api?.read_clipboard?.()) ?? "";
+    return "";
+  },
+  copyToClipboard: async (text: string): Promise<boolean> => {
+    return Boolean(await window.pywebview?.api?.copy_to_clipboard?.(text));
   },
   openFile: async (path: string): Promise<void> => {
     await window.pywebview?.api?.open_file?.(path);
@@ -212,6 +224,25 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ reel_ids: reelIds }),
     }),
+
+  copyReelLinks: (payload: {
+    reel_ids: number[];
+    select_all_matching?: boolean;
+    range_expr: string;
+    campaign_id?: number | null;
+    clipper_id?: number | null;
+    status?: string | null;
+    needs_manual_only?: boolean;
+    verified_only?: boolean;
+    format: CopyFormat;
+  }) =>
+    request<{ text: string; count: number; skipped: number; format: CopyFormat; urls: string[] }>(
+      "/api/reels/copy-links",
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }
+    ),
 
   bulkRestoreReels: (reelIds: number[]) =>
     request<{ restored_count: number; reel_ids: number[] }>("/api/reels/bulk-restore", {

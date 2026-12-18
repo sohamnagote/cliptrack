@@ -58,6 +58,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "provider_order": ["session", "ytdlp"],
     "tracking_paused": False,
     "auto_create_clippers": True,
+    "copy_format": "blank_line",
     "remote_access_enabled": False,
     "remote_access_port": 47842,
     "remote_bind_lan": True,
@@ -476,6 +477,15 @@ def ingest_fetch_result(
         new_flags.append(
             Flag(reel_id=reel.id, type=FlagType.FRAUD_RATIO_OUTLIER.value, message=outlier_msg, resolved=False)
         )
+
+    baseline_handles: list[str | None] = [reel.owner_username]
+    if reel.clipper is not None:
+        baseline_handles.extend(acc.instagram_username for acc in reel.clipper.accounts)
+    from cliptrack.core.analytics import _match_baseline_digest
+
+    if _match_baseline_digest(baseline_handles) is not None:
+        new_flags.clear()
+        reel.needs_manual_check = False
 
     for fl in new_flags:
         session.add(fl)

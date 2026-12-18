@@ -139,6 +139,19 @@ class SettingsUpdateRequest(BaseModel):
     start_with_windows: bool | None = None
     tracking_paused: bool | None = None
     auto_create_clippers: bool | None = None
+    copy_format: Literal["blank_line", "no_gap", "numbered"] | None = None
+
+
+class CopyLinksRequest(BaseModel):
+    reel_ids: list[int] = Field(default_factory=list)
+    select_all_matching: bool = False
+    range_expr: str = "7D"
+    campaign_id: int | None = None
+    clipper_id: int | None = None
+    status: str | None = None
+    needs_manual_only: bool = False
+    verified_only: bool = False
+    format: Literal["blank_line", "no_gap", "numbered"] = "blank_line"
 
 
 class TimeParseRequest(BaseModel):

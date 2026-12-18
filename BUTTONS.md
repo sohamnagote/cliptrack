@@ -21,6 +21,9 @@
 | `reels-bulk-delete` | Reels | Delete (`Delete` key / bar) | Opens confirm modal, soft-deletes, shows 10s Undo toast | `test_api.py` | Working |
 | `reels-undo` | Reels | Undo (`Ctrl+Z` / toast) | Restores soft-deleted reels (`POST /api/reels/bulk-restore`) | `test_api.py` | Working |
 | `drawer-open-ig` | ReelDrawer | Open on Instagram | Calls `desktopBridge.openExternal(url)` (instagram.com only) | `buttonsLint.test.ts` | Working |
+| `drawer-copy-link` | ReelDrawer | Copy link | Copies canonical URL via clipboard chain, morphs to checkmark for 1.5s, shows toast | `clipboard.test.ts`, E2E | Working |
+| `reels-row-copy` | ReelsTable | Row Copy icon & Context menu | Copies canonical URL (or selected links), morphs to checkmark, shows toast | `clipboard.test.ts`, E2E | Working |
+| `reels-bulk-copy` | Reels | Copy links (N) + Format menu | Calls `POST /api/reels/copy-links` in table sort order, copies & persists format | `test_copy_links.py`, E2E | Working |
 | `clippers-export` | Clippers | Export CSV / XLSX | Calls `POST /api/export` (`scope=clippers`) | `test_export.py` | Working |
 | `clippers-open-ig` | Clippers | Open Instagram | Calls `desktopBridge.openExternal(url)` | `buttonsLint.test.ts` | Working |
 | `camp-export` | Campaigns | Export CSV / XLSX | Calls `POST /api/export` (`scope=campaigns` / `campaign_payouts`) | `test_export.py` | Working |

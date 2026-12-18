@@ -43,7 +43,7 @@ from cliptrack.core.payouts import (
 )
 from cliptrack.core.queue import estimate_full_cycle_minutes
 from cliptrack.core.time_parser import TimeWindow, parse_time_range
-from cliptrack.core.urls import normalize_instagram_url
+from cliptrack.core.urls import canonical_reel_url, format_reel_links, normalize_instagram_url
 from cliptrack.models import (
     AccountStat,
     Campaign,
@@ -69,6 +69,7 @@ from cliptrack.schemas import (
     CampaignUpdate,
     ClipperCreate,
     ClipperUpdate,
+    CopyLinksRequest,
     CrossCheckRequest,
     ManualSnapshotRequest,
     MetaCredentialsRequest,
@@ -725,6 +726,50 @@ async def list_reels(
             return result
 
     return await asyncio.to_thread(_work)
+
+
+@api_router.post("/reels/copy-links")
+async def copy_reel_links(
+    body: CopyLinksRequest,
+    runtime: AppRuntime = Depends(get_runtime),
+) -> dict[str, Any]:
+    """Return canonical reel URLs in current table order, deduped by shortcode and excluding deleted reels."""
+    listed = await list_reels(
+        range_expr=body.range_expr,
+        campaign_id=body.campaign_id,
+        clipper_id=body.clipper_id,
+        status_filter=body.status,
+        needs_manual_only=body.needs_manual_only,
+        verified_only=body.verified_only,
+        runtime=runtime,
+    )
+    items = listed.get("items", [])
+    selected_set = set(body.reel_ids)
+
+    urls: list[str] = []
+    seen_shortcodes: set[str] = set()
+    skipped = 0
+
+    for item in items:
+        if not body.select_all_matching and int(item["id"]) not in selected_set:
+            continue
+        sc = str(item.get("shortcode") or "").strip()
+        if not sc:
+            skipped += 1
+            continue
+        if sc in seen_shortcodes:
+            continue
+        seen_shortcodes.add(sc)
+        urls.append(canonical_reel_url(sc))
+
+    text = format_reel_links(urls, body.format)
+    return {
+        "text": text,
+        "count": len(urls),
+        "skipped": skipped,
+        "format": body.format,
+        "urls": urls,
+    }
 
 
 @api_router.get("/reels/{reel_id}")

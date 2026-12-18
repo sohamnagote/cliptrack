@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  Check,
+  ChevronDown,
+  Copy,
   Download,
   Film,
   Loader2,
@@ -16,7 +19,9 @@ import { ExportSplitButton } from "../components/ExportSplitButton";
 import { ReelDrawer } from "../components/ReelDrawer";
 import { ReelsTable } from "../components/ReelsTable";
 import { TimeRangeBar } from "../components/TimeRangeBar";
-import type { CampaignItem, ClipperItem, ReelListItem } from "../types";
+import { pushToast } from "../components/ToastHost";
+import type { CampaignItem, ClipperItem, CopyFormat, ReelListItem } from "../types";
+import { COPY_FORMAT_LABELS, copyTextReliably } from "../utils/clipboard";
 import { runExportWithDialog } from "../utils/exportRunner";
 import { type SelectionState } from "../utils/selection";
 
@@ -72,6 +77,9 @@ export function ReelsScreen({
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [reassignOpen, setReassignOpen] = useState(false);
   const [reassignClipperId, setReassignClipperId] = useState<string>("");
+  const [copyFormat, setCopyFormat] = useState<CopyFormat>("blank_line");
+  const [copyMenuOpen, setCopyMenuOpen] = useState(false);
+  const [copiedBulk, setCopiedBulk] = useState(false);
   const [undoState, setUndoState] = useState<UndoState | null>(null);
 
   const [selectedReelId, setSelectedReelId] = useState<number | null>(null);
@@ -120,6 +128,17 @@ export function ReelsScreen({
     void load(false);
   }, [load]);
 
+  useEffect(() => {
+    void api
+      .getSettings()
+      .then((res) => {
+        if (res.settings.copy_format) {
+          setCopyFormat(res.settings.copy_format);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
   // Poll automatically while any reel is queued or fetching (silent so table doesn't flicker)
   const activeFetchCount = useMemo(
     () => reels.filter((r) => r.fetch_state === "queued" || r.fetch_state === "fetching").length,
@@ -134,16 +153,79 @@ export function ReelsScreen({
     return () => window.clearInterval(id);
   }, [activeFetchCount, load]);
 
-  // Escape clears selection
+  const handleCopySelectedLinks = useCallback(
+    async (overrideFormat?: CopyFormat) => {
+      if (selection.selectedIds.length === 0) return;
+      const fmt = overrideFormat ?? copyFormat;
+      try {
+        const res = await api.copyReelLinks({
+          reel_ids: selection.selectedIds,
+          select_all_matching:
+            reels.length > 0 && selection.selectedIds.length === reels.length,
+          range_expr: rangeExpr,
+          campaign_id: campaignFilter,
+          clipper_id: clipperFilter,
+          needs_manual_only: needsManualOnly,
+          format: fmt,
+        });
+        if (res.count === 0) {
+          pushToast({ tone: "info", title: "No valid reel links to copy" });
+          return;
+        }
+        const cp = await copyTextReliably(res.text);
+        if (cp.ok) {
+          setCopiedBulk(true);
+          window.setTimeout(() => setCopiedBulk(false), 1500);
+          const skippedNote = res.skipped > 0 ? ` · ${res.skipped} skipped` : "";
+          pushToast({
+            tone: "success",
+            title: `Copied ${res.count} ${res.count === 1 ? "link" : "links"}`,
+            detail: `${COPY_FORMAT_LABELS[res.format]}${skippedNote}`,
+            durationMs: 3200,
+          });
+        }
+      } catch (err) {
+        pushToast({
+          tone: "error",
+          title: "Could not copy links",
+          detail: err instanceof Error ? err.message : "Copy failed",
+        });
+      }
+    },
+    [
+      selection.selectedIds,
+      copyFormat,
+      reels.length,
+      rangeExpr,
+      campaignFilter,
+      clipperFilter,
+      needsManualOnly,
+    ]
+  );
+
+  // Escape clears selection; Ctrl+C copies selected links when not typing or highlighting text
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape" && selection.selectedIds.length > 0) {
         setSelection({ selectedIds: [], anchorId: null });
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "c") {
+        if (selection.selectedIds.length === 0) return;
+        const active = document.activeElement as HTMLElement | null;
+        const tag = active?.tagName?.toLowerCase();
+        if (tag === "input" || tag === "textarea" || tag === "select" || active?.isContentEditable) {
+          return;
+        }
+        const selText = window.getSelection()?.toString() ?? "";
+        if (selText.length > 0) return;
+        e.preventDefault();
+        void handleCopySelectedLinks();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [selection.selectedIds.length]);
+  }, [selection.selectedIds.length, handleCopySelectedLinks]);
 
   // Undo toast timer
   useEffect(() => {
@@ -523,16 +605,74 @@ export function ReelsScreen({
           onOpenReel={setSelectedReelId}
           onRefreshRow={(e, id) => void handleRefreshRow(e, id)}
           onOpenClipperProfile={onOpenClipperProfile}
+          onCopySelected={() => void handleCopySelectedLinks()}
+          onDeleteRow={(reel) => {
+            setSelection({ selectedIds: [reel.id], anchorId: reel.id });
+            setDeleteConfirmOpen(true);
+          }}
         />
       )}
 
       {/* Floating Glass Action Bar */}
       {selection.selectedIds.length > 0 && (
-        <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-30 glass-panel px-4 py-2.5 flex flex-wrap items-center gap-2 shadow-2xl border-cyan-400/35">
+        <div
+          style={{ contain: "none" }}
+          className="fixed bottom-5 left-1/2 -translate-x-1/2 z-30 glass-panel !overflow-visible px-4 py-2.5 flex flex-wrap items-center gap-2 shadow-2xl border-cyan-400/35"
+        >
           <span className="text-xs font-semibold text-white px-2 tabular-nums">
             {selection.selectedIds.length} selected
           </span>
           <div className="w-px h-4 bg-white/15" />
+
+          {/* Split Copy Links Button */}
+          <div className="relative inline-flex items-center">
+            <button
+              type="button"
+              onClick={() => void handleCopySelectedLinks()}
+              aria-label={`Copy links (${selection.selectedIds.length})`}
+              title={`Copy ${selection.selectedIds.length} links (${COPY_FORMAT_LABELS[copyFormat]})`}
+              className="inline-flex items-center gap-1.5 pl-3 pr-2.5 py-1.5 rounded-l-xl text-xs font-medium bg-[#0066cc] hover:bg-[#0071e3] text-white"
+            >
+              {copiedBulk ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+              <span>
+                {copiedBulk ? `Copied (${selection.selectedIds.length})` : `Copy links (${selection.selectedIds.length})`}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setCopyMenuOpen((v) => !v)}
+              aria-label="Choose copy format"
+              aria-expanded={copyMenuOpen}
+              className="inline-flex items-center justify-center px-2 py-1.5 rounded-r-xl text-xs bg-[#0066cc] hover:bg-[#0071e3] text-white border-l border-white/20"
+            >
+              <ChevronDown className="w-3.5 h-3.5" />
+            </button>
+            {copyMenuOpen && (
+              <div className="absolute left-0 bottom-10 z-40 w-60 glass-panel p-1.5 space-y-0.5 shadow-2xl bg-white dark:bg-[#1C1C1E] border border-[#E0E0E0] dark:border-white/15 text-xs">
+                {(["blank_line", "no_gap", "numbered"] as const).map((fmt) => (
+                  <button
+                    key={fmt}
+                    type="button"
+                    onClick={() => {
+                      setCopyFormat(fmt);
+                      setCopyMenuOpen(false);
+                      void api.updateSettings({ copy_format: fmt }).catch(() => {});
+                      void handleCopySelectedLinks(fmt);
+                    }}
+                    className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-left ${
+                      copyFormat === fmt
+                        ? "bg-[#0066cc]/15 text-[#0066cc] dark:text-[#2997ff] font-medium"
+                        : "text-[#1D1D1F] dark:text-white hover:bg-black/5 dark:hover:bg-white/10"
+                    }`}
+                  >
+                    <span>{COPY_FORMAT_LABELS[fmt]}</span>
+                    {copyFormat === fmt && <Check className="w-3.5 h-3.5 shrink-0" />}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
           <button
             type="button"
             onClick={() => setDeleteConfirmOpen(true)}

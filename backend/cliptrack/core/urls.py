@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from urllib.parse import urlparse
 
@@ -30,6 +31,28 @@ class NormalizedReelLink:
     kind: str
 
 
+def canonical_reel_url(shortcode: str) -> str:
+    """Return the clean canonical Instagram Reel URL for a shortcode."""
+    clean = shortcode.strip().strip("/")
+    if not clean:
+        raise ValueError("Empty shortcode.")
+    return f"https://www.instagram.com/reel/{clean}/"
+
+
+def format_reel_links(urls: Sequence[str], fmt: str = "blank_line") -> str:
+    """Format canonical reel URLs vertically according to the requested copy format."""
+    cleaned = [u.strip() for u in urls if u and u.strip()]
+    if not cleaned:
+        return ""
+    if len(cleaned) == 1 and fmt != "numbered":
+        return cleaned[0]
+    if fmt == "no_gap":
+        return "\n".join(cleaned)
+    if fmt == "numbered":
+        return "\n".join(f"{idx}. {u}" for idx, u in enumerate(cleaned, start=1))
+    return "\n\n".join(cleaned)
+
+
 def normalize_instagram_url(raw: str) -> NormalizedReelLink:
     """Normalize an Instagram reel/post URL or shortcode and extract its unique shortcode.
 
@@ -44,7 +67,7 @@ def normalize_instagram_url(raw: str) -> NormalizedReelLink:
         if _BARE_SHORTCODE_RE.match(cleaned):
             return NormalizedReelLink(
                 shortcode=cleaned,
-                canonical_url=f"https://www.instagram.com/reel/{cleaned}/",
+                canonical_url=canonical_reel_url(cleaned),
                 kind="reel",
             )
         raise ValueError(f"Unrecognized Instagram URL or shortcode: {raw!r}")

@@ -353,10 +353,19 @@ class SessionProvider:
     ) -> tuple[int, str, dict[str, str], str]:
         """Execute GET with curl_cffi Chrome TLS impersonation (fallback to httpx)."""
         try:
-            from curl_cffi.requests import AsyncSession
+            from curl_cffi.requests import Session as CurlSession
 
-            async with AsyncSession(impersonate="chrome", timeout=12) as client:
-                resp = await client.get(
+            def _sync_curl_get() -> tuple[int, str, dict[str, str], str]:
+                client = getattr(self, "_thread_local", None)
+                if client is None:
+                    import threading
+                    self._thread_local = threading.local()
+                    client = self._thread_local
+                sess = getattr(client, "curl_session", None)
+                if sess is None:
+                    sess = CurlSession(impersonate="chrome", timeout=8)
+                    client.curl_session = sess
+                resp = sess.get(
                     url,
                     cookies=cookies,
                     headers=headers,
@@ -364,6 +373,8 @@ class SessionProvider:
                 )
                 resp_headers = {str(k).lower(): str(v) for k, v in resp.headers.items()}
                 return int(resp.status_code), resp.text, resp_headers, str(resp.url)
+
+            return await asyncio.to_thread(_sync_curl_get)
         except ImportError:
             pass
         except Exception as exc:

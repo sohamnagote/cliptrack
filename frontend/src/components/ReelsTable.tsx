@@ -2,13 +2,20 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Line, LineChart, ResponsiveContainer } from "recharts";
 import {
   AlertTriangle,
+  Check,
   Clock,
   Columns3,
+  Copy,
+  ExternalLink,
   Film,
   Info,
   Loader2,
   RefreshCw,
+  Trash2,
 } from "lucide-react";
+import { desktopBridge } from "../api/client";
+import { pushToast } from "./ToastHost";
+import { canonicalReelUrl, copyTextReliably } from "../utils/clipboard";
 import type { ReelListItem } from "../types";
 import { applySelectionClick, toggleSelectAllInView, type SelectionState } from "../utils/selection";
 
@@ -23,6 +30,8 @@ interface ReelsTableProps {
   onOpenReel: (id: number) => void;
   onRefreshRow: (e: React.MouseEvent, id: number) => void;
   onOpenClipperProfile?: (clipperId: number) => void;
+  onCopySelected?: () => void;
+  onDeleteRow?: (reel: ReelListItem) => void;
 }
 
 const COLUMNS_KEY = "cliptrack_reels_columns_v1";
@@ -183,9 +192,40 @@ export function ReelsTable({
   onOpenReel,
   onRefreshRow,
   onOpenClipperProfile,
+  onCopySelected,
+  onDeleteRow,
 }: ReelsTableProps) {
   const [columns, setColumns] = useState<Record<OptionalReelColumn, boolean>>(loadColumns);
   const [colMenuOpen, setColMenuOpen] = useState(false);
+  const [copiedRowId, setCopiedRowId] = useState<number | null>(null);
+  const [ctxMenu, setCtxMenu] = useState<{ reel: ReelListItem; x: number; y: number } | null>(null);
+
+  useEffect(() => {
+    if (!ctxMenu) return;
+    const close = () => setCtxMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setCtxMenu(null);
+    };
+    window.addEventListener("click", close);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("click", close);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [ctxMenu]);
+
+  const handleCopySingleRow = async (e: React.MouseEvent, reel: ReelListItem) => {
+    e.stopPropagation();
+    const url = canonicalReelUrl(reel.shortcode);
+    const res = await copyTextReliably(url);
+    if (res.ok) {
+      setCopiedRowId(reel.id);
+      pushToast({ tone: "success", title: "Link copied", detail: url, durationMs: 2500 });
+      window.setTimeout(() => {
+        setCopiedRowId((prev) => (prev === reel.id ? null : prev));
+      }, 1500);
+    }
+  };
 
   const cardRef = useRef<HTMLDivElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -504,6 +544,10 @@ export function ReelsTable({
                   <tr
                     key={r.id}
                     style={{ height: `${rowHeight}px` }}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      setCtxMenu({ reel: r, x: e.clientX, y: e.clientY });
+                    }}
                     onClick={(e) => {
                       if (e.shiftKey || e.ctrlKey || e.metaKey) {
                         e.preventDefault();
@@ -670,16 +714,31 @@ export function ReelsTable({
                     )}
 
                     <td className="px-4 align-middle text-right">
-                      <button
-                        type="button"
-                        onClick={(e) => onRefreshRow(e, r.id)}
-                        disabled={refreshingId === r.id}
-                        aria-label={`Refresh ${r.shortcode}`}
-                        title="Refresh this reel now"
-                        className="ct-press inline-flex items-center justify-center min-w-[30px] min-h-[30px] rounded-lg bg-white/5 hover:bg-white/15 text-teal-300"
-                      >
-                        <RefreshCw className={`w-3.5 h-3.5 ${refreshingId === r.id ? "animate-spin" : ""}`} />
-                      </button>
+                      <div className="inline-flex items-center justify-end gap-1">
+                        <button
+                          type="button"
+                          onClick={(e) => void handleCopySingleRow(e, r)}
+                          aria-label={`Copy link for ${r.shortcode}`}
+                          title="Copy link"
+                          className="ct-press inline-flex items-center justify-center min-w-[30px] min-h-[30px] rounded-lg bg-white/5 hover:bg-white/15 text-[#6E6E73] dark:text-slate-300 hover:text-[#1D1D1F] dark:hover:text-white"
+                        >
+                          {copiedRowId === r.id ? (
+                            <Check className="w-3.5 h-3.5 text-emerald-400" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => onRefreshRow(e, r.id)}
+                          disabled={refreshingId === r.id}
+                          aria-label={`Refresh ${r.shortcode}`}
+                          title="Refresh this reel now"
+                          className="ct-press inline-flex items-center justify-center min-w-[30px] min-h-[30px] rounded-lg bg-white/5 hover:bg-white/15 text-teal-300"
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 ${refreshingId === r.id ? "animate-spin" : ""}`} />
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 );
@@ -691,6 +750,88 @@ export function ReelsTable({
               )}
             </tbody>
           </table>
+        </div>
+      )}
+
+      {ctxMenu && (
+        <div
+          role="menu"
+          style={{
+            left: Math.min(ctxMenu.x, (typeof window !== "undefined" ? window.innerWidth : 1200) - 210),
+            top: Math.min(ctxMenu.y, (typeof window !== "undefined" ? window.innerHeight : 800) - 180),
+          }}
+          onClick={(e) => e.stopPropagation()}
+          className="fixed z-50 w-48 glass-panel p-1.5 space-y-0.5 shadow-2xl bg-white dark:bg-[#1C1C1E] border border-[#E0E0E0] dark:border-white/15 text-xs"
+        >
+          {selectedSet.has(ctxMenu.reel.id) && selection.selectedIds.length > 1 && onCopySelected ? (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setCtxMenu(null);
+                onCopySelected();
+              }}
+              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left text-[#1D1D1F] dark:text-white hover:bg-black/5 dark:hover:bg-white/10"
+            >
+              <Copy className="w-3.5 h-3.5 text-[#0066cc] dark:text-[#2997ff]" />
+              <span>Copy {selection.selectedIds.length} selected links</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={(e) => {
+                const target = ctxMenu.reel;
+                setCtxMenu(null);
+                void handleCopySingleRow(e, target);
+              }}
+              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left text-[#1D1D1F] dark:text-white hover:bg-black/5 dark:hover:bg-white/10"
+            >
+              <Copy className="w-3.5 h-3.5 text-[#0066cc] dark:text-[#2997ff]" />
+              <span>Copy link</span>
+            </button>
+          )}
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              const target = ctxMenu.reel;
+              setCtxMenu(null);
+              void desktopBridge.openExternal(canonicalReelUrl(target.shortcode));
+            }}
+            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left text-[#1D1D1F] dark:text-white hover:bg-black/5 dark:hover:bg-white/10"
+          >
+            <ExternalLink className="w-3.5 h-3.5" />
+            <span>Open on Instagram</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={(e) => {
+              const target = ctxMenu.reel;
+              setCtxMenu(null);
+              onRefreshRow(e, target.id);
+            }}
+            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left text-[#1D1D1F] dark:text-white hover:bg-black/5 dark:hover:bg-white/10"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>Refresh</span>
+          </button>
+          {onDeleteRow && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                const target = ctxMenu.reel;
+                setCtxMenu(null);
+                onDeleteRow(target);
+              }}
+              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left text-rose-500 dark:text-rose-300 hover:bg-rose-500/10"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Delete</span>
+            </button>
+          )}
         </div>
       )}
     </div>

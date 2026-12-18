@@ -179,6 +179,89 @@ def _apply_win32_window_styling(window: webview.Window, *, dark: bool = True) ->
         logger.debug("Win32 styling skipped: %s", exc)
 
 
+def read_win32_clipboard() -> str:
+    """Read UTF-16 text (CF_UNICODETEXT) from the Windows clipboard."""
+    if sys.platform != "win32":
+        return ""
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+    user32.OpenClipboard.argtypes = [ctypes.c_void_p]
+    user32.OpenClipboard.restype = ctypes.c_bool
+    user32.GetClipboardData.argtypes = [ctypes.c_uint]
+    user32.GetClipboardData.restype = ctypes.c_void_p
+    user32.CloseClipboard.restype = ctypes.c_bool
+    kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalUnlock.restype = ctypes.c_bool
+
+    if not user32.OpenClipboard(None):
+        return ""
+    try:
+        handle = user32.GetClipboardData(13)
+        if not handle:
+            return ""
+        ptr = kernel32.GlobalLock(handle)
+        if not ptr:
+            return ""
+        try:
+            return ctypes.wstring_at(ptr)
+        finally:
+            kernel32.GlobalUnlock(handle)
+    finally:
+        user32.CloseClipboard()
+
+
+def write_win32_clipboard(text: str) -> bool:
+    """Write UTF-16 text (CF_UNICODETEXT) to the Windows clipboard with CRLF normalization and readback verify."""
+    if sys.platform != "win32":
+        return False
+    crlf = text.replace("\r\n", "\n").replace("\r", "\n").replace("\n", "\r\n")
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+    user32.OpenClipboard.argtypes = [ctypes.c_void_p]
+    user32.OpenClipboard.restype = ctypes.c_bool
+    user32.EmptyClipboard.restype = ctypes.c_bool
+    user32.SetClipboardData.argtypes = [ctypes.c_uint, ctypes.c_void_p]
+    user32.SetClipboardData.restype = ctypes.c_void_p
+    user32.CloseClipboard.restype = ctypes.c_bool
+    kernel32.GlobalAlloc.argtypes = [ctypes.c_uint, ctypes.c_size_t]
+    kernel32.GlobalAlloc.restype = ctypes.c_void_p
+    kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalUnlock.restype = ctypes.c_bool
+
+    buf = ctypes.create_unicode_buffer(crlf)
+    byte_len = ctypes.sizeof(buf)
+    h_mem = kernel32.GlobalAlloc(0x0002, byte_len)
+    if not h_mem:
+        return False
+    ptr = kernel32.GlobalLock(h_mem)
+    if not ptr:
+        return False
+    ctypes.memmove(ptr, buf, byte_len)
+    kernel32.GlobalUnlock(h_mem)
+
+    opened = False
+    for _ in range(5):
+        if user32.OpenClipboard(None):
+            opened = True
+            break
+        time.sleep(0.02)
+    if not opened:
+        return False
+    try:
+        user32.EmptyClipboard()
+        res = user32.SetClipboardData(13, h_mem)  # CF_UNICODETEXT = 13
+        if not res:
+            return False
+    finally:
+        user32.CloseClipboard()
+
+    return read_win32_clipboard() == crlf
+
+
 class WindowBridge:
     """Minimal JS bridge strictly for window controls, native dialogs, and launch auth token."""
 
@@ -273,19 +356,12 @@ class WindowBridge:
         return bool(webbrowser.open(url))
 
     def read_clipboard(self) -> str:
-        """Fallback clipboard text reader for WebView2 environments."""
-        if sys.platform == "win32":
-            try:
-                out = subprocess.check_output(
-                    ["powershell.exe", "-NoProfile", "-Command", "Get-Clipboard -Raw"],
-                    text=True,
-                    timeout=3,
-                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                )
-                return out.rstrip("\r\n")
-            except Exception:
-                return ""
-        return ""
+        """Read clipboard text via Win32 CF_UNICODETEXT."""
+        return read_win32_clipboard().rstrip("\r\n")
+
+    def copy_to_clipboard(self, text: str) -> bool:
+        """Write clipboard text via Win32 CF_UNICODETEXT with readback verification."""
+        return write_win32_clipboard(text)
 
     def open_file(self, path_str: str) -> bool:
         p = Path(path_str)
