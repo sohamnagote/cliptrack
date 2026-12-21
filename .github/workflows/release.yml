@@ -1,0 +1,193 @@
+name: Release ClipTrack
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+concurrency:
+  group: cliptrack-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    env:
+      RELEASES_REPO: sohamnagote/cliptrack-releases
+      PAGES_BASE_URL: https://sohamnagote.github.io/cliptrack-releases
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller pytest mypy ruff
+
+      - name: Install Frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Verify tag matches VERSION
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}".TrimStart("v")
+          $ver = (Get-Content VERSION -Raw).Trim()
+          if ($tag -ne $ver) {
+            throw "Tag $tag does not match VERSION file ($ver)"
+          }
+          Write-Host "Release version verified: $ver"
+
+      - name: Run tests
+        run: |
+          pytest tests -q
+          Push-Location frontend
+          npm test -- --run
+          Pop-Location
+        shell: pwsh
+
+      - name: Ensure Inno Setup 6
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y
+          }
+
+      - name: Build frontend, PyInstaller, and Inno Setup installer
+        shell: pwsh
+        run: |
+          $ver = (Get-Content VERSION -Raw).Trim()
+          Push-Location frontend
+          npm run build
+          Pop-Location
+          pyinstaller --noconfirm --clean installer/ClipTrack.spec
+          New-Item -ItemType Directory -Force -Path dist/installer | Out-Null
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DMyAppVersion=$ver" installer/ClipTrack.iss
+          Move-Item -Force dist/installer/ClipTrack-Setup.exe "dist/installer/ClipTrack-Setup-$ver.exe"
+
+      - name: Smoke test installer (--selftest)
+        shell: pwsh
+        run: |
+          $ver = (Get-Content VERSION -Raw).Trim()
+          $tmpInstall = Join-Path $env:RUNNER_TEMP "ClipTrackSmoke"
+          $installer = "dist/installer/ClipTrack-Setup-$ver.exe"
+          Start-Process -FilePath $installer -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/DIR=$tmpInstall" -Wait
+          $exe = Join-Path $tmpInstall "ClipTrack.exe"
+          if (-not (Test-Path $exe)) { throw "Smoke test failed: $exe not found" }
+          & $exe --selftest
+          if ($LASTEXITCODE -ne 0) { throw "Smoke test --selftest exited $LASTEXITCODE" }
+          $unins = Join-Path $tmpInstall "unins000.exe"
+          if (Test-Path $unins) {
+            Start-Process -FilePath $unins -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait
+          }
+
+      - name: Upload installer to cliptrack-releases & publish signed manifest
+        shell: pwsh
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+          RELEASES_REPO_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
+        run: |
+          python - << 'PY'
+          import hashlib, json, os, sys
+          from datetime import datetime, timezone
+          from pathlib import Path
+          import httpx
+
+          sys.path.insert(0, "backend")
+          from cliptrack.updater.manifest import sign_manifest_bytes
+
+          ver = Path("VERSION").read_text(encoding="utf-8").strip()
+          filename = f"ClipTrack-Setup-{ver}.exe"
+          installer = Path("dist/installer") / filename
+          data = installer.read_bytes()
+          sha256 = hashlib.sha256(data).hexdigest().lower()
+          size_bytes = len(data)
+          repo = os.environ["RELEASES_REPO"]
+          token = os.environ["RELEASES_REPO_TOKEN"]
+          priv_key = os.environ["UPDATE_SIGNING_KEY"]
+          pages_base = os.environ["PAGES_BASE_URL"].rstrip("/")
+
+          headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"}
+          rel_resp = httpx.post(
+              f"https://api.github.com/repos/{repo}/releases",
+              headers=headers,
+              json={
+                  "tag_name": f"v{ver}",
+                  "name": f"ClipTrack v{ver}",
+                  "body": f"Mandatory release v{ver}.",
+                  "draft": False,
+                  "prerelease": False,
+              },
+              timeout=30,
+          )
+          rel_resp.raise_for_status()
+          rel = rel_resp.json()
+          upload_url = rel["upload_url"].split("{")[0] + f"?name={filename}"
+          up = httpx.post(
+              upload_url,
+              headers={**headers, "Content-Type": "application/octet-stream"},
+              content=data,
+              timeout=300,
+          )
+          up.raise_for_status()
+          asset_url = up.json()["browser_download_url"]
+
+          # Re-download and verify public URL + SHA-256 before publishing manifest.
+          verify_resp = httpx.get(asset_url, follow_redirects=True, timeout=300)
+          if verify_resp.status_code != 200:
+              raise RuntimeError(f"Asset verification failed: HTTP {verify_resp.status_code}")
+          if hashlib.sha256(verify_resp.content).hexdigest().lower() != sha256:
+              raise RuntimeError("Asset SHA-256 mismatch after upload")
+
+          manifest = {
+              "schema_version": 1,
+              "key_id": "key-1",
+              "version": ver,
+              "min_supported_version": ver,
+              "mandatory": True,
+              "revoked_versions": [],
+              "published_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+              "notes_markdown": f"ClipTrack v{ver} mandatory update.",
+              "installer": {
+                  "url": asset_url,
+                  "filename": filename,
+                  "size_bytes": size_bytes,
+                  "sha256": sha256,
+              },
+          }
+          raw = json.dumps(manifest, indent=2, sort_keys=True).encode("utf-8")
+          sig = sign_manifest_bytes(raw, priv_key)
+          Path("update.json").write_bytes(raw)
+          Path("update.json.sig").write_text(sig + "\n", encoding="utf-8")
+          print(f"Signed manifest ready for {pages_base}/update.json")
+          PY
+          git clone "https://x-access-token:${env:RELEASES_REPO_TOKEN}@github.com/${env:RELEASES_REPO}.git" releases-repo
+          Push-Location releases-repo
+          git checkout gh-pages 2>$null; if ($LASTEXITCODE -ne 0) { git checkout --orphan gh-pages; git rm -rf . 2>$null }
+          Copy-Item -Force ../update.json update.json
+          Copy-Item -Force ../update.json.sig update.json.sig
+          New-Item -ItemType Directory -Force -Path archive | Out-Null
+          $ver = (Get-Content ../VERSION -Raw).Trim()
+          Copy-Item -Force ../update.json "archive/update-$ver.json"
+          Copy-Item -Force ../update.json.sig "archive/update-$ver.json.sig"
+          git config user.name "cliptrack-release-bot"
+          git config user.email "bot@cliptrack.local"
+          git add update.json update.json.sig "archive/update-$ver.json" "archive/update-$ver.json.sig"
+          git commit -m "Publish manifest v$ver"
+          git push origin gh-pages
+          Pop-Location

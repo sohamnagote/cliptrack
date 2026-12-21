@@ -13,6 +13,7 @@ from cliptrack.db import Database
 from cliptrack.providers.manager import ProviderManager
 from cliptrack.scheduler import TrackingScheduler
 from cliptrack.secrets_store import SecretsStore
+from cliptrack.updater.engine import UpdateEngine
 
 
 @dataclass
@@ -24,9 +25,11 @@ class AppRuntime:
     secrets: SecretsStore
     providers: ProviderManager
     scheduler: TrackingScheduler
+    updater: UpdateEngine | None = None
     base_url: str = ""
     cache_version: int = 0
     response_cache: dict[tuple[Any, ...], Any] = field(default_factory=dict)
+    safe_mode_reason: str | None = None
 
 
 def get_runtime(request: Request) -> AppRuntime:

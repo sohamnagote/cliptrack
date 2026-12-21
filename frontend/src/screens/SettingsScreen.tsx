@@ -10,6 +10,7 @@ import {
   LogIn,
   LogOut,
   Moon,
+  RefreshCw,
   RotateCcw,
   Save,
   Sun,
@@ -791,6 +792,9 @@ export function SettingsScreen({ theme, onChangeTheme, onDataChanged }: Settings
         )}
       </div>
 
+      {/* About (version & mandatory update check, no disable/skip toggle) */}
+      <AboutSection />
+
       {purgeConfirmIds && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4">
           <div className="glass-panel w-full max-w-md p-6 space-y-4">
@@ -824,6 +828,58 @@ export function SettingsScreen({ theme, onChangeTheme, onDataChanged }: Settings
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+function AboutSection() {
+  const [info, setInfo] = useState<import("../types").UpdateStatusInfo | null>(null);
+  const [checking, setChecking] = useState(false);
+
+  useEffect(() => {
+    void api
+      .getUpdateStatus()
+      .then(setInfo)
+      .catch(() => {});
+  }, []);
+
+  const handleCheck = async () => {
+    setChecking(true);
+    try {
+      const next = await api.checkForUpdate();
+      setInfo(next);
+      if (next.state === "UP_TO_DATE") {
+        pushToast({ tone: "success", title: `ClipTrack v${next.current_version} is up to date` });
+      }
+    } catch (err) {
+      pushToast({
+        tone: "error",
+        title: "Update check failed",
+        detail: err instanceof Error ? err.message : "Could not reach update server.",
+      });
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  return (
+    <div className="glass-panel p-5 flex flex-wrap items-center justify-between gap-4">
+      <div>
+        <h3 className="text-sm font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]">About</h3>
+        <p className="text-xs text-[#6E6E73] dark:text-[#8E8E93] mt-0.5 tabular-nums">
+          Version {info ? `v${info.current_version}` : "—"} · Last checked:{" "}
+          {info?.last_success_utc ? new Date(info.last_success_utc).toLocaleString() : "Never"}
+        </p>
+      </div>
+      <button
+        type="button"
+        onClick={() => void handleCheck()}
+        disabled={checking}
+        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium bg-black/[0.06] dark:bg-white/[0.08] hover:bg-black/[0.1] dark:hover:bg-white/[0.14] text-[#1D1D1F] dark:text-[#F5F5F7] disabled:opacity-60"
+      >
+        <RefreshCw className={`w-3.5 h-3.5 ${checking ? "animate-spin" : ""}`} />
+        {checking ? "Checking..." : "Check now"}
+      </button>
     </div>
   );
 }

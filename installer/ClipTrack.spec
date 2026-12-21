@@ -8,6 +8,7 @@ ROOT = Path(SPECPATH).resolve().parent
 datas = [
     (str(ROOT / "frontend" / "dist"), "frontend/dist"),
     (str(ROOT / "assets"), "assets"),
+    (str(ROOT / "VERSION"), "."),
     (str(ROOT / "backend" / "cliptrack" / "alembic.ini"), "cliptrack"),
     (str(ROOT / "backend" / "cliptrack" / "alembic"), "cliptrack/alembic"),
 ]

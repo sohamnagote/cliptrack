@@ -17,6 +17,7 @@ interface TitleBarProps {
   health: HealthResponse | null;
   onRefreshAll: () => void;
   onTogglePause: () => void;
+  version?: string;
 }
 
 const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof BarChart3 }> = [
@@ -41,6 +42,7 @@ export function TitleBar({
   health,
   onRefreshAll,
   onTogglePause,
+  version,
 }: TitleBarProps) {
   const sync = health?.sync;
   const paused = sync?.paused ?? false;
@@ -55,7 +57,10 @@ export function TitleBar({
             <div className="w-7 h-7 rounded-xl bg-[#0066cc]/12 border border-[#0066cc]/30 flex items-center justify-center">
               <div className="w-2.5 h-2.5 rounded-[2px] bg-[#0066cc] dark:bg-[#2997ff] rotate-45" />
             </div>
-            <span className="font-semibold tracking-tight text-sm text-[#1D1D1F] dark:text-white">
+            <span
+              title={version ? `ClipTrack v${version}` : "ClipTrack"}
+              className="font-semibold tracking-tight text-sm text-[#1D1D1F] dark:text-white"
+            >
               ClipTrack
             </span>
           </div>

@@ -143,6 +143,59 @@ def _reconcile_legacy_schema(engine: Engine) -> None:
         conn.execute(text("INSERT INTO alembic_version (version_num) VALUES ('0005_mobile_remote_access')"))
 
 
+KNOWN_REVISIONS: frozenset[str] = frozenset(
+    {
+        "0001_initial",
+        "0002_feature_pass",
+        "0003_clipper_profile_and_trust",
+        "0004_campaign_payout_and_counting",
+        "0005_mobile_remote_access",
+        "0006_account_stats",
+    }
+)
+
+
+class NewerSchemaError(RuntimeError):
+    """Raised when the database was created by a newer version of ClipTrack."""
+
+
+def check_schema_not_newer(db_path: Path) -> None:
+    """Refuse to open or modify a database whose alembic_version is unknown/newer."""
+    if not db_path.is_file() or db_path.stat().st_size == 0:
+        return
+    conn = sqlite3.connect(str(db_path))
+    try:
+        row = conn.execute("SELECT version_num FROM alembic_version LIMIT 1").fetchone()
+    except sqlite3.Error:
+        return
+    finally:
+        conn.close()
+    if row and row[0] and str(row[0]) not in KNOWN_REVISIONS:
+        raise NewerSchemaError(
+            "This data was created by a newer version, update ClipTrack."
+        )
+
+
+def restore_latest_pre_update_backup(db_path: Path, backups_dir: Path) -> Path | None:
+    """Restore the most recent pre-update backup over db_path if present."""
+    candidates = sorted(
+        backups_dir.glob("pre-update-*.db"),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+    if not candidates:
+        return None
+    src = candidates[0]
+    src_conn = sqlite3.connect(str(src))
+    dst_conn = sqlite3.connect(str(db_path))
+    try:
+        src_conn.backup(dst_conn)
+    finally:
+        dst_conn.close()
+        src_conn.close()
+    return src
+
+
 def _is_db_at_head(db_path: Path, head_rev: str = "0006_account_stats") -> bool:
     if not db_path.is_file() or db_path.stat().st_size == 0:
         return False
@@ -159,6 +212,7 @@ def _is_db_at_head(db_path: Path, head_rev: str = "0006_account_stats") -> bool:
 def run_migrations(db_path: Path, sqlite_url: str) -> None:
     """Run Alembic migrations up to head, skipping heavy Alembic import when already at head."""
     db_path.parent.mkdir(parents=True, exist_ok=True)
+    check_schema_not_newer(db_path)
     if _is_db_at_head(db_path):
         return
 

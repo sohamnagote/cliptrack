@@ -2,7 +2,8 @@ import { useCallback, useEffect, useState } from "react";
 import { AnimatePresence, LazyMotion, MotionConfig, domAnimation, m } from "framer-motion";
 import { api } from "./api/client";
 import { TitleBar } from "./components/TitleBar";
-import { ToastHost } from "./components/ToastHost";
+import { ToastHost, pushToast } from "./components/ToastHost";
+import { UpdateLockOverlay } from "./components/UpdateLockOverlay";
 import { DevFpsOverlay } from "./motion/DevFpsOverlay";
 import { MotionLab } from "./motion/MotionLab";
 import { useMotionPreferences } from "./motion/settings";
@@ -12,7 +13,7 @@ import { ClippersScreen } from "./screens/ClippersScreen";
 import { DashboardScreen } from "./screens/DashboardScreen";
 import { ReelsScreen } from "./screens/ReelsScreen";
 import { SettingsScreen } from "./screens/SettingsScreen";
-import type { HealthResponse, NavTab } from "./types";
+import type { HealthResponse, NavTab, UpdateStatusInfo } from "./types";
 
 export function App() {
   const [activeTab, setActiveTab] = useState<NavTab>("dashboard");
@@ -20,6 +21,8 @@ export function App() {
   const [needsManualFilter, setNeedsManualFilter] = useState<boolean>(false);
   const [selectedClipperId, setSelectedClipperId] = useState<number | null>(null);
   const [health, setHealth] = useState<HealthResponse | null>(null);
+  const [updateStatus, setUpdateStatus] = useState<UpdateStatusInfo | null>(null);
+  const [postUpdateShown, setPostUpdateShown] = useState(false);
   const [theme, setTheme] = useState<"dark" | "light">(() => {
     try {
       return window.localStorage.getItem("ct_theme") === "light" ? "light" : "dark";
@@ -37,12 +40,26 @@ export function App() {
 
   const pollHealth = useCallback(async () => {
     try {
-      const h = await api.health();
+      const [h, upd] = await Promise.all([
+        api.health(),
+        api.getUpdateStatus().catch(() => null),
+      ]);
       setHealth(h);
+      if (upd) {
+        setUpdateStatus(upd);
+        if (upd.post_update_notes && !postUpdateShown) {
+          setPostUpdateShown(true);
+          pushToast({
+            tone: "success",
+            title: `Updated to v${upd.current_version}`,
+            detail: upd.post_update_notes.slice(0, 140),
+          });
+        }
+      }
     } catch {
       // Ignore transient startup poll failure
     }
-  }, []);
+  }, [postUpdateShown]);
 
   useEffect(() => {
     void pollHealth();
@@ -169,7 +186,18 @@ export function App() {
             health={health}
             onRefreshAll={() => void handleRefreshAll()}
             onTogglePause={() => void handleTogglePause()}
+            version={updateStatus?.current_version}
           />
+
+          {updateStatus?.state === "OFFLINE_GRACE" && (
+            <div className="shrink-0 px-4 py-1.5 bg-amber-500/15 border-b border-amber-400/25 text-amber-200 text-xs text-center tabular-nums">
+              Can&apos;t check for updates, {updateStatus.grace_days_left ?? 7} day(s) left.
+            </div>
+          )}
+
+          {updateStatus && (
+            <UpdateLockOverlay status={updateStatus} onStatusChange={setUpdateStatus} />
+          )}
 
           <main className="flex-1 overflow-y-auto ct-scroll-main py-5">
             <div className="ct-container">

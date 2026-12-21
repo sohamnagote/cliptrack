@@ -1,4 +1,6 @@
 """ClipTrack: Local-first Instagram clipping campaign manager."""
 
-__version__ = "1.0.0"
+from cliptrack.version import __version__
+
 __app_name__ = "ClipTrack"
+__all__ = ["__app_name__", "__version__"]

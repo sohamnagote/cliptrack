@@ -445,10 +445,22 @@ def launch_desktop() -> int:
 
     def _on_closing() -> bool:
         _save_window_state(config.data_dir, window, bridge._is_maximized)
-        if exiting.is_set():
-            return True
-        window.hide()
-        return False
+        exiting.set()
+        rt = runtime_holder.get("runtime")
+        if rt is not None:
+            with contextlib.suppress(Exception):
+                rt.scheduler.shutdown()
+            with contextlib.suppress(Exception):
+                rt.db.close()
+        tray_obj = tray_holder.get("tray")
+        if tray_obj is not None:
+            with contextlib.suppress(Exception):
+                tray_obj.stop()  # type: ignore[attr-defined]
+        srv = server_holder.get("server")
+        if srv is not None:
+            srv.should_exit = True  # type: ignore[attr-defined]
+        guard.release()
+        return True
 
     window.events.closing += _on_closing
     window.events.resized += lambda _w, _h: _save_window_state(config.data_dir, window, bridge._is_maximized)
@@ -574,12 +586,20 @@ def launch_desktop() -> int:
         logger.exception("pywebview loop exited with error")
     finally:
         exiting.set()
+        rt = runtime_holder.get("runtime")
+        if rt is not None:
+            with contextlib.suppress(Exception):
+                rt.scheduler.shutdown()
+            with contextlib.suppress(Exception):
+                rt.db.close()
         tray_obj = tray_holder.get("tray")
         if tray_obj is not None:
-            tray_obj.stop()  # type: ignore[attr-defined]
+            with contextlib.suppress(Exception):
+                tray_obj.stop()  # type: ignore[attr-defined]
         guard.release()
         srv = server_holder.get("server")
         if srv is not None:
             srv.should_exit = True  # type: ignore[attr-defined]
+        os._exit(0)
 
     return 0

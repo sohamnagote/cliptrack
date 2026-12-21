@@ -2810,3 +2810,54 @@ async def get_fx_usd_inr(
             return get_usd_to_inr_rate(sess, force_refresh=force_refresh)
 
     return await asyncio.to_thread(_work)
+
+
+@api_router.get("/version")
+async def get_app_version(runtime: AppRuntime = Depends(get_runtime)) -> dict[str, Any]:
+    from cliptrack.version import read_app_version
+
+    return {
+        "version": read_app_version(),
+        "dev_mode": runtime.config.dev_mode,
+        "safe_mode_reason": runtime.safe_mode_reason,
+    }
+
+
+@api_router.get("/update/status")
+async def get_update_status(runtime: AppRuntime = Depends(get_runtime)) -> dict[str, Any]:
+    if runtime.updater is None:
+        from cliptrack.version import read_app_version
+
+        return {
+            "state": "UP_TO_DATE",
+            "is_locked": False,
+            "current_version": read_app_version(),
+        }
+    return runtime.updater.status.to_dict()
+
+
+@api_router.post("/update/check")
+async def trigger_update_check(runtime: AppRuntime = Depends(get_runtime)) -> dict[str, Any]:
+    if runtime.updater is None:
+        raise HTTPException(status_code=503, detail="Updater not initialized.")
+    status_obj = await runtime.updater.check_now(is_startup=False)
+    if status_obj.is_locked:
+        runtime.scheduler.set_paused(True)
+    return status_obj.to_dict()
+
+
+@api_router.post("/update/start")
+async def start_update_install(runtime: AppRuntime = Depends(get_runtime)) -> dict[str, Any]:
+    if runtime.updater is None:
+        raise HTTPException(status_code=503, detail="Updater not initialized.")
+    try:
+        return await runtime.updater.start_update_install()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@api_router.post("/app/quit")
+async def request_app_quit(runtime: AppRuntime = Depends(get_runtime)) -> dict[str, bool]:
+    if runtime.updater is not None and runtime.updater.on_before_exit is not None:
+        runtime.updater.on_before_exit()
+    return {"ok": True}

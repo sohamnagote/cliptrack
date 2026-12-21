@@ -484,6 +484,41 @@ export interface AppSettings {
   copy_format?: CopyFormat;
 }
 
+export type UpdatePolicyState =
+  | "UP_TO_DATE"
+  | "UPDATE_REQUIRED"
+  | "OFFLINE_GRACE"
+  | "OFFLINE_EXPIRED";
+
+export interface UpdateStatusInfo {
+  state: UpdatePolicyState;
+  is_locked: boolean;
+  current_version: string;
+  latest_version?: string | null;
+  min_supported_version?: string | null;
+  mandatory?: boolean;
+  revoked?: boolean;
+  notes_markdown?: string;
+  installer_filename?: string | null;
+  installer_size_bytes?: number | null;
+  installer_sha256?: string | null;
+  published_at?: string | null;
+  last_success_utc?: string | null;
+  last_check_utc?: string | null;
+  grace_days_left?: number | null;
+  error?: string | null;
+  technical_detail?: string | null;
+  countdown_seconds?: number;
+  discovered_while_running?: boolean;
+  downloading?: boolean;
+  downloaded_bytes?: number;
+  total_bytes?: number;
+  download_percent?: number;
+  installing?: boolean;
+  post_update_notes?: string | null;
+  update_log_path?: string;
+}
+
 export interface TrashReelItem {
   id: number;
   shortcode: string;

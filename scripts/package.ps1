@@ -26,9 +26,12 @@ if (-not $Iscc) {
     throw "ISCC.exe (Inno Setup 6) not found. Please install JRSoftware.InnoSetup."
 }
 
+$Version = (Get-Content "$Root\VERSION" -Raw).Trim()
+Write-Host "Packaging ClipTrack v$Version..."
 New-Item -ItemType Directory -Force -Path "$Root\dist\installer" | Out-Null
-& $Iscc "$Root\installer\ClipTrack.iss"
+& $Iscc "/DMyAppVersion=$Version" "$Root\installer\ClipTrack.iss"
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+Copy-Item -Force "$Root\dist\installer\ClipTrack-Setup.exe" "$Root\dist\installer\ClipTrack-Setup-$Version.exe"
 
 Write-Host "Packaging finished!"
 Write-Host "Installer: $Root\dist\installer\ClipTrack-Setup.exe"

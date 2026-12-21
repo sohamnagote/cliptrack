@@ -555,4 +555,17 @@ export const api = {
     const rowsHdr = resp.headers.get("X-Export-Rows");
     return { rows: rowsHdr ? Number(rowsHdr) : 0 };
   },
+
+  getVersion: () =>
+    request<{ version: string; dev_mode: boolean; safe_mode_reason: string | null }>("/api/version"),
+
+  getUpdateStatus: () => request<import("../types").UpdateStatusInfo>("/api/update/status"),
+
+  checkForUpdate: () =>
+    request<import("../types").UpdateStatusInfo>("/api/update/check", { method: "POST" }),
+
+  startUpdate: () =>
+    request<{ ok: boolean; version?: string; installer_path?: string }>("/api/update/start", {
+      method: "POST",
+    }),
 };

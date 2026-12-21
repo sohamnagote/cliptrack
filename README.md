@@ -2,6 +2,10 @@
 
 Standalone Windows desktop application for managing Instagram clipping campaigns — 100% free, local-first, zero paid APIs, and zero telemetry.
 
+## Download
+
+- **[Download ClipTrack Setup for Windows (v1.0.4)](https://github.com/sohamnagote/cliptrack/releases/download/v1.0.4/ClipTrack-Setup-1.0.4.exe)** — direct installer download, no terminal or extra tools required.
+
 ---
 
 ## 1. Architecture & Data Location

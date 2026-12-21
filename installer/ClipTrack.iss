@@ -1,9 +1,12 @@
 #define MyAppName "ClipTrack"
-#define MyAppVersion "1.0.0"
+#ifndef MyAppVersion
+#define MyAppVersion "1.0.4"
+#endif
 #define MyAppPublisher "ClipTrack"
 #define MyAppExeName "ClipTrack.exe"
 
 [Setup]
+; IMPORTANT: NEVER change AppId — Inno Setup uses this GUID to upgrade existing installs in place.
 AppId={{8E3C8B3E-4A91-4E53-9B62-9D6045C1D420}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
